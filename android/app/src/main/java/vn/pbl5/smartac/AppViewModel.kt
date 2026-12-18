@@ -134,13 +134,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var room by mutableStateOf<RoomView?>(null)
         private set
     var noRooms by mutableStateOf(false)
+        private set
     /** Cac phong co node (v0.11.0): Home hien hang chon phong khi co tu 2 phong. */
     var roomIds by mutableStateOf<List<String>>(emptyList())
         private set
     private var selectedRoom: String? = null
     /** Node moi dang xin ghep (ADR 0012), chi quan tri vien thay. */
     var pendingNodes by mutableStateOf<List<PendingNode>>(emptyList())
-        private set
         private set
     var linkError by mutableStateOf<String?>(null)
         private set
