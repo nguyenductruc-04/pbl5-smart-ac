@@ -26,8 +26,10 @@
 #include <ArduinoJson.h>
 #include <IRremoteESP8266.h>
 #include <IRrecv.h>
+#include <IRsend.h>
 #include <IRutils.h>
 #include <IRac.h>
+#include <ir_Kelon.h>      // KELON168: IRac chua ho tro, node tu goi (Hisense, Sumikura remote RCH-...)
 
 // Gia tri cho CLIMATE_SENSOR trong config.h
 #define SENSOR_SHT3X 3
@@ -38,6 +40,14 @@
 
 // config.h cu (truoc v0.5.0) chua co cac muc duoi day -> dung mac dinh va bao tren Serial luc khoi dong
 // (Arduino IDE mac dinh tat canh bao bien dich nen #warning khong hien)
+// Ghep node (v0.11.0, ADR 0012): config.h cu chua co tai khoan ghep chung -> khong ghep duoc,
+// van chay voi ROOM_ID / MQTT_PASS trong config.h nhu truoc
+#ifndef PAIR_USER
+#define PAIR_USER "pair"
+#endif
+#ifndef PAIR_PASS
+#define PAIR_PASS ""
+#endif
 #ifndef CLIMATE_SENSOR
 #define CONFIG_OUTDATED 1
 #define CLIMATE_SENSOR SENSOR_SHT3X
@@ -69,19 +79,24 @@ Adafruit_SHT4x sht;
 #endif
 
 // ----------------------- Topic -----------------------
-const String T_TELEMETRY = String("home/") + ROOM_ID + "/telemetry";
-const String T_COMMAND   = String("home/") + ROOM_ID + "/command";
-const String T_RESULT    = String("home/") + ROOM_ID + "/command_result";
-const String T_STATUS    = String("home/") + ROOM_ID + "/status";
-const String T_IR_EVENT  = String("home/") + ROOM_ID + "/ir_event";
-const String T_CONFIG    = String("home/") + ROOM_ID + "/config";
-const String T_CFG_RES   = String("home/") + ROOM_ID + "/config_result";
+// Gan luc khoi dong (setupIdentity): ten phong lay tu NVS (da ghep qua app) hoac ROOM_ID trong config.h.
+// Dang cho ghep: cac topic nam duoi pair/<id>/ (ACL khong cho ghi -> broker bo qua, khong lam hong gi).
+String T_TELEMETRY, T_COMMAND, T_RESULT, T_STATUS, T_IR_EVENT, T_CONFIG, T_CFG_RES, T_ASSIGN, T_HELLO;
+String roomId, mqttUser, mqttPass;    // tai khoan MQTT cua phong
+String pairId;                        // pair-<6 so cuoi MAC>
+bool   pairingMode    = false;        // chua co phong: dang nhap bang tai khoan ghep chung, chao Pi
+bool   restartPending = false;        // vua nhan phong tu Pi -> khoi dong lai voi tai khoan moi
+unsigned long lastHello = 0;
 
 WiFiClient    net;
 PubSubClient  mqtt(net);
 
 // IR
 IRac            irac(IR_TX_PIN);
+IRsend          irsend(IR_TX_PIN);                   // phat lai lenh thiet bi khac (v0.11.0)
+IRKelon168Ac    kelon168(IR_TX_PIN);                 // KELON168 (v0.11.0): IRac 2.9.0 chua co
+stdAc::state_t  kelonPrev;                           // trang thai KELON168 vua phat (chon byte "lenh")
+bool            kelonHavePrev = false;
 IRrecv          irrecv(IR_RX_PIN, 1024, 50, true);  // buffer 1024, timeout 50 ms (khung A/C dai)
 decode_results  irResults;
 stdAc::state_t  acState;          // trang thai DU KIEN cua dieu hoa (IR mot chieu, khong xac nhan duoc)
@@ -134,10 +149,17 @@ String        pendingCfgResult;                 // gui khi MQTT ket noi lai
 // Lan dau (NVS trong) lay IR_PROTOCOL / IR_MODEL trong config.h. Xem docs/adr/0009-ir-protocol-detection.md
 unsigned long irLearnUntil   = 0;               // dang o che do nhan dien remote toi luc nay
 const unsigned long IR_LEARN_MAX_S = 300;
+// Hoc lenh remote thiet bi khac (v0.11.0, ADR 0010): nghe MOT lan bam nut, gui ve Pi, Pi luu.
+unsigned long irCaptureUntil = 0;
+String        irCaptureId;
+const unsigned long IR_CAPTURE_MAX_S = 30;
+const uint16_t IR_RAW_MAX = 600;                // chuoi xung dai hon -> khong luu (thuong la dieu hoa)
+uint16_t       irRawBuf[IR_RAW_MAX];
 
 // ------------------------------------------------------------------
 // NVS: giao thuc IR. Ten nhu typeToString() tra ve, vd "DAIKIN", "COOLIX", "ELECTRA_AC".
 bool irProtocolUsable(decode_type_t p) {
+  if (p == decode_type_t::KELON168) return true;   // node tu ma hoa, xem sendKelon168()
   return p != decode_type_t::UNKNOWN && IRac::isProtocolSupported(p);
 }
 
@@ -161,6 +183,86 @@ void saveIrProtocol() {
   prefs.putString("ir_proto", typeToString(acState.protocol));
   prefs.putInt("ir_model", acState.model);
   prefs.end();
+}
+
+bool irCapturing() {
+  return irCaptureUntil && (long)(irCaptureUntil - millis()) > 0;
+}
+
+void publishCfgResult(JsonDocument &res) {
+  String out;
+  serializeJson(res, out);
+  bool ok = mqtt.connected() && mqtt.publish(T_CFG_RES.c_str(), out.c_str());
+  Serial.printf("[REMOTE] -> %u byte %s\n", out.length(), ok ? "" : "(GUI LOI)");
+}
+
+// Ket thuc che do hoc: tra loi Pi bang lenh nghe duoc, hoac loi.
+// Lenh giai ma duoc theo giao thuc thuong (NEC, SONY...) -> gui ten giao thuc + gia tri; khong thi gui xung tho.
+void finishCapture(const char *error) {
+  JsonDocument res;
+  res["cfg_id"] = irCaptureId;
+  if (error) {
+    res["ok"]    = false;
+    res["error"] = error;
+  } else if (irResults.decode_type > decode_type_t::UNKNOWN && !hasACState(irResults.decode_type) &&
+             irResults.bits > 0 && irResults.bits <= 64) {
+    char hex[24];
+    snprintf(hex, sizeof(hex), "0x%llX", (unsigned long long)irResults.value);
+    res["ok"] = true;
+    res["code"]["type"]     = "proto";
+    res["code"]["protocol"] = typeToString(irResults.decode_type);
+    res["code"]["value"]    = hex;
+    res["code"]["bits"]     = irResults.bits;
+  } else {
+    uint16_t len = getCorrectedRawLength(&irResults);
+    if (len < 6) {
+      return;                                     // nhieu ngan: tiep tuc nghe
+    }
+    if (len > IR_RAW_MAX) {
+      res["ok"]    = false;
+      res["error"] = "too_long";
+    } else {
+      uint16_t *raw = resultToRawArray(&irResults);
+      res["ok"] = true;
+      res["code"]["type"] = "raw";
+      res["code"]["freq"] = 38;
+      JsonArray arr = res["code"]["raw"].to<JsonArray>();
+      for (uint16_t i = 0; i < len; i++) arr.add(raw[i]);
+      delete[] raw;
+    }
+  }
+  irCaptureUntil = 0;
+  publishCfgResult(res);
+}
+
+// Phat lai lenh Pi gui: {"type":"proto","protocol":"NEC","value":"0x..","bits":32} hoac {"type":"raw",...}
+const char *sendLearned(JsonObject code) {
+  String type = code["type"] | "";
+  bool ok = false;
+  irrecv.disableIRIn();
+  if (type == "proto") {
+    decode_type_t p = strToDecodeType(code["protocol"] | "");
+    uint64_t value  = strtoull(code["value"] | "0", nullptr, 16);
+    uint16_t bits   = code["bits"] | 0;
+    if (p > decode_type_t::UNKNOWN && !hasACState(p) && bits > 0 && bits <= 64) {
+      ok = irsend.send(p, value, bits, IRsend::minRepeats(p));
+    }
+  } else if (type == "raw") {
+    JsonArray arr = code["raw"];
+    uint16_t len = 0;
+    for (JsonVariant v : arr) {
+      if (len >= IR_RAW_MAX) break;
+      irRawBuf[len++] = v.as<uint16_t>();
+    }
+    uint16_t freq = code["freq"] | 38;
+    if (len >= 6 && len == arr.size() && freq >= 30 && freq <= 60) {
+      irsend.sendRaw(irRawBuf, len, freq);
+      ok = true;
+    }
+  }
+  irrecv.enableIRIn();
+  lastIrTx = millis();
+  return ok ? nullptr : "bad_code";
 }
 
 bool irLearning() {
@@ -206,10 +308,76 @@ void clearWifiConfig() {
   prefs.end();
 }
 
+// ------------------------------------------------------------------
+// Dinh danh (v0.11.0, ADR 0012): NVS (Pi cap qua ghep node) > ROOM_ID trong config.h > cho ghep
+void setupIdentity() {
+  uint64_t mac = ESP.getEfuseMac();   // byte thap = byte dau cua dia chi MAC
+  char id[16];
+  snprintf(id, sizeof(id), "pair-%02x%02x%02x", (uint8_t)(mac >> 24), (uint8_t)(mac >> 32), (uint8_t)(mac >> 40));
+  pairId = id;
+
+  prefs.begin("pbl5", true);
+  roomId   = prefs.getString("room", "");
+  mqttUser = prefs.getString("mqtt_user", "");
+  mqttPass = prefs.getString("mqtt_pass", "");
+  prefs.end();
+  bool fromPi = roomId.length() > 0;
+  if (roomId.length() == 0 && strlen(ROOM_ID) > 0) {
+    roomId = ROOM_ID; mqttUser = MQTT_USER; mqttPass = MQTT_PASS;
+  }
+  pairingMode = roomId.length() == 0;
+
+  String base = pairingMode ? String("pair/") + pairId + "/" : String("home/") + roomId + "/";
+  T_TELEMETRY = base + "telemetry";
+  T_COMMAND   = base + "command";
+  T_RESULT    = base + "command_result";
+  T_STATUS    = base + "status";
+  T_IR_EVENT  = base + "ir_event";
+  T_CONFIG    = base + "config";
+  T_CFG_RES   = base + "config_result";
+  T_ASSIGN    = String("pair/") + pairId + "/assign";
+  T_HELLO     = String("pair/") + pairId + "/hello";
+  if (pairingMode) {
+    Serial.printf("[PAIR] Chua co phong -> cho ghep voi ten %s. Mo app, Them phong, bam Them.\n", pairId.c_str());
+    if (strlen(PAIR_PASS) == 0) Serial.println("[PAIR] config.h thieu PAIR_PASS: khong ghep duoc (xem config.example.h)");
+  } else {
+    Serial.printf("[PAIR] Phong %s (%s)\n", roomId.c_str(), fromPi ? "do Pi cap" : "tu config.h");
+  }
+}
+
+void clearPairing() {
+  prefs.begin("pbl5", false);
+  prefs.remove("room");
+  prefs.remove("mqtt_user");
+  prefs.remove("mqtt_pass");
+  prefs.end();
+}
+
+// Pi gui {room, user, pass} toi pair/<id>/assign khi quan tri vien bam "Them"
+void handleAssign(byte* payload, unsigned int len) {
+  JsonDocument doc;
+  if (deserializeJson(doc, payload, len)) return;
+  String room = doc["room"] | "";
+  String user = doc["user"] | "";
+  String pass = doc["pass"] | "";
+  if (room.length() == 0 || room.length() > 16 || user.length() == 0 || pass.length() == 0) {
+    Serial.println("[PAIR] Ban tin assign khong hop le, bo qua");
+    return;
+  }
+  prefs.begin("pbl5", false);
+  prefs.putString("room", room);
+  prefs.putString("mqtt_user", user);
+  prefs.putString("mqtt_pass", pass);
+  prefs.end();
+  Serial.printf("[PAIR] Da duoc ghep vao %s -> khoi dong lai\n", room.c_str());
+  restartPending = true;
+}
+
 void startMdnsOnce() {
   if (mdnsStarted) return;
-  mdnsStarted = MDNS.begin(ROOM_ID);
-  Serial.printf("[mDNS] %s\n", mdnsStarted ? "OK, ten = " ROOM_ID ".local" : "Khoi dong that bai");
+  String name = pairingMode ? pairId : roomId;
+  mdnsStarted = MDNS.begin(name.c_str());
+  Serial.printf("[mDNS] %s %s.local\n", mdnsStarted ? "OK, ten =" : "Khoi dong that bai:", name.c_str());
 }
 
 // Ly do thuong gap (esp_wifi_types.h): 15/204 = sai mat khau (handshake), 201 = khong thay mang,
@@ -407,11 +575,23 @@ bool connectMqtt() {
   if (!resolveBroker()) return false;
   mqtt.setServer(brokerIp, MQTT_PORT);
 
-  String clientId = String("node-") + ROOM_ID;
+  if (pairingMode) {
+    // client_id = pair-xxxxxx: ACL "pattern read pair/%c/assign" chi cho node nay doc tai khoan cua no
+    Serial.printf("[MQTT] Ket noi %s:%d de xin ghep (%s) ...\n", brokerIp.toString().c_str(), MQTT_PORT, pairId.c_str());
+    if (!mqtt.connect(pairId.c_str(), PAIR_USER, PAIR_PASS)) {
+      Serial.printf("[MQTT] That bai, state = %d (4/5: sai PAIR_PASS hoac Pi chua tao tai khoan pair)\n", mqtt.state());
+      return false;
+    }
+    mqtt.subscribe(T_ASSIGN.c_str(), 1);
+    lastHello = 0;
+    Serial.println("[PAIR] Da ket noi, dang cho quan tri vien bam Them trong app");
+    return true;
+  }
+  String clientId = String("node-") + roomId;
   Serial.printf("[MQTT] Ket noi %s:%d voi user '%s' ...\n",
-                brokerIp.toString().c_str(), MQTT_PORT, MQTT_USER);
+                brokerIp.toString().c_str(), MQTT_PORT, mqttUser.c_str());
   // Last Will: neu node mat ket noi bat thuong, broker tu publish "offline"
-  bool ok = mqtt.connect(clientId.c_str(), MQTT_USER, MQTT_PASS,
+  bool ok = mqtt.connect(clientId.c_str(), mqttUser.c_str(), mqttPass.c_str(),
                          T_STATUS.c_str(), 1, true, "offline");
   if (!ok) {
     // -4 timeout, -2 khong toi duoc broker, 4 sai user/pass, 5 khong duoc phep
@@ -646,9 +826,49 @@ const char *fanToStr(stdAc::fanspeed_t f) {
 // Phat TOAN BO trang thai acState. Tat bo thu trong luc phat de:
 //  (1) ngat cua bo thu khong lam meo song mang 38 kHz tao bang phan mem
 //  (2) node khong "nghe thay" chinh minh roi tuong nguoi dung bam remote
+// KELON168 (remote Hisense/Kelon RCH-..., nhieu may Sumikura): 21 byte. Byte 2 bit 2 la co "vua bam nut
+// nguon" (dao trang thai), byte 18 bit 4 la trang thai bat/tat that. Chi dat co nguon khi bat/tat that su
+// doi, neu khong may se tu dao nguon khi chi doi nhiet do.
+bool sendKelon168() {
+  bool powerChanged = !kelonHavePrev || kelonPrev.power != acState.power;
+  uint8_t cmd = kKelon168CommandTemp;
+  if (powerChanged) cmd = kKelon168CommandPower;
+  else if (kelonPrev.mode != acState.mode) cmd = kKelon168CommandMode;
+  else if (kelonPrev.fanspeed != acState.fanspeed) cmd = kKelon168CommandFanSpeed;
+
+  kelon168.stateReset();
+  kelon168.setMode(IRKelon168Ac::convertMode(acState.mode));
+  kelon168.setTemp(acState.degrees);
+  kelon168.setFan(IRKelon168Ac::convertFan(acState.fanspeed));
+  kelon168.setSwing(acState.swingv != stdAc::swingv_t::kOff);
+  kelon168.setPower(acState.power);                 // dat bit bat/tat (va co nguon)
+  uint8_t raw[kKelon168StateLength];
+  memcpy(raw, kelon168.getRaw(false), kKelon168StateLength);
+  if (!powerChanged) raw[2] &= ~0x04;              // khong bam nut nguon
+  raw[15] = cmd;
+  kelon168.setRaw(raw);
+  kelon168.send(kKelon168DefaultRepeat, true);      // tinh lai checksum
+  kelonPrev = acState;
+  kelonHavePrev = true;
+  return true;
+}
+
+// Giai ma khung KELON168 thanh trang thai chung (IRAcUtils::decodeToState chua ho tro giao thuc nay).
+bool decodeKelon168(stdAc::state_t *out) {
+  if (irResults.decode_type != decode_type_t::KELON168 || irResults.bits != kKelon168Bits) return false;
+  IRKelon168Ac k(IR_TX_PIN);
+  k.setRaw(irResults.state);
+  *out = k.toCommon();
+  out->power = (irResults.state[18] >> 4) & 1;     // bit bat/tat that (toCommon chi doc co "bam nguon")
+  out->model = -1;
+  kelonPrev = *out;
+  kelonHavePrev = true;
+  return true;
+}
+
 bool sendIr() {
   irrecv.disableIRIn();
-  bool ok = irac.sendAc(acState, nullptr);
+  bool ok = acState.protocol == decode_type_t::KELON168 ? sendKelon168() : irac.sendAc(acState, nullptr);
   irrecv.enableIRIn();
   lastIrTx = millis();
   return ok;
@@ -666,7 +886,16 @@ void handleIrReceive() {
 
   bool learning = irLearning();
   stdAc::state_t rx;
-  if (IRAcUtils::decodeToState(&irResults, &rx)) {
+  bool isAc = IRAcUtils::decodeToState(&irResults, &rx) || decodeKelon168(&rx);
+  if (irCapturing()) {
+    // Dang hoc nut cho thiet bi khac. Lenh DIEU HOA bi tu choi: dieu hoa phai di qua Safety Layer.
+    finishCapture(isAc ? "ac_frame" : nullptr);
+    if (!isAc) {
+      irrecv.resume();
+      return;
+    }
+  }
+  if (isAc) {
     // Remote dieu hoa: nguoi dung vua bam -> uu tien cao nhat, dong bo trang thai du kien
     if (rx.protocol == acState.protocol) acState = rx;
 
@@ -776,6 +1005,28 @@ void handleConfig(byte* payload, unsigned int len) {
     Serial.println("[CFG] JSON loi -> bo qua");
     return;
   }
+  // Thiet bi IR khac (v0.11.0): {"cfg_id":"rm-..","remote":{"op":"capture","timeout":15}}
+  //                           hoac {"cfg_id":"rm-..","remote":{"op":"send","code":{...}}}
+  if (!doc["remote"].isNull()) {
+    String id = doc["cfg_id"] | "";
+    String op = doc["remote"]["op"] | "";
+    if (op == "capture") {
+      unsigned long s = doc["remote"]["timeout"] | 15UL;
+      if (s > IR_CAPTURE_MAX_S) s = IR_CAPTURE_MAX_S;
+      irCaptureId    = id;
+      irCaptureUntil = millis() + s * 1000UL;
+      Serial.printf("[REMOTE] Dang nghe remote %lu s\n", s);
+    } else if (op == "send") {
+      const char *err = sendLearned(doc["remote"]["code"].as<JsonObject>());
+      JsonDocument res;
+      res["cfg_id"] = id;
+      res["ok"] = err == nullptr;
+      if (err) res["error"] = err;
+      Serial.printf("[REMOTE] Phat lai lenh: %s\n", err ? err : "DA PHAT");
+      publishCfgResult(res);
+    }
+    return;
+  }
   // Nhan dien remote (v0.11.0): {"ir_learn": 60} bat trong 60 s, {"ir_learn": 0} tat
   if (!doc["ir_learn"].isNull()) {
     unsigned long s = doc["ir_learn"] | 0UL;
@@ -848,25 +1099,41 @@ void handleConfig(byte* payload, unsigned int len) {
 }
 
 void onMessage(char* topic, byte* payload, unsigned int len) {
+  if (pairingMode) {
+    if (T_ASSIGN == topic) handleAssign(payload, len);
+    return;
+  }
   if (T_CONFIG == topic) handleConfig(payload, len);
   else                   handleCommand(payload, len);
 }
 
-// Giu nut BOOT (GPIO 0) khoang 1.5 s trong 3 s dau sau khi khoi dong -> xoa Wi-Fi da luu
+// Giu nut BOOT (GPIO 0) trong 3 s dau sau khi khoi dong:
+//   giu ~2 s  -> xoa Wi-Fi da luu (dung lai Wi-Fi trong config.h)
+//   giu >= 5 s -> xoa ca phong da ghep: node xin ghep lai, Pi giu dung phong cu (ADR 0012)
 void checkFactoryReset() {
   pinMode(0, INPUT_PULLUP);
-  Serial.println("[CFG] Giu nut BOOT ngay bay gio (3 s) de xoa Wi-Fi da luu...");
+  Serial.println("[CFG] Giu nut BOOT ngay bay gio: 2 s = xoa Wi-Fi, 5 s = xoa ca phong da ghep...");
   unsigned long t0 = millis(), held = 0;
-  while (millis() - t0 < 3000) {
+  bool told = false;
+  while (millis() - t0 < 3000 || held) {
     if (digitalRead(0) == LOW) {
       if (!held) held = millis();
-      if (millis() - held > 1500) {
+      if (!told && millis() - held > 5000) {
+        told = true;
+        Serial.println("[CFG] Tha nut ra de xoa ca phong da ghep");
+      }
+      if (millis() - held > 15000) break;      // nut ket: thoi
+    } else if (held) {
+      unsigned long d = millis() - held;
+      if (d > 5000) {
+        clearWifiConfig();
+        clearPairing();
+        Serial.println("[CFG] DA XOA Wi-Fi va phong da ghep -> node se xin ghep lai");
+      } else if (d > 1500) {
         clearWifiConfig();
         Serial.println("[CFG] DA XOA Wi-Fi luu trong NVS -> dung lai gia tri trong config.h");
-        return;
       }
-    } else {
-      held = 0;
+      return;
     }
     delay(20);
   }
@@ -876,7 +1143,7 @@ void checkFactoryReset() {
 void setup() {
   Serial.begin(115200);
   delay(1500);  // cho Serial USB san sang
-  Serial.println("\n=== PBL5 Room Node " FW_VERSION " - " ROOM_ID " ===");
+  Serial.println("\n=== PBL5 Room Node " FW_VERSION " ===");
 #ifdef CONFIG_OUTDATED
   Serial.println("[CFG] config.h CU: thieu muc cam bien (CLIMATE_SENSOR, PRESENCE_OUT_PIN...) -> dang dung mac dinh."
                  " Chep cac muc moi tu config.example.h");
@@ -911,22 +1178,33 @@ void setup() {
   acState.degrees  = 26;
   acState.fanspeed = stdAc::fanspeed_t::kAuto;
   irrecv.enableIRIn();
+  irsend.begin();
+  kelon168.begin();
   Serial.printf("[IR] Giao thuc %s (model %d), TX GPIO %d, RX GPIO %d\n",
                 typeToString(acState.protocol).c_str(), acState.model, IR_TX_PIN, IR_RX_PIN);
 
   checkFactoryReset();
+  setupIdentity();
   loadWifiConfig();
   Serial.printf("[WiFi] Wi-Fi nha: '%s', du phong: '%s'\n", homeSsid.c_str(), BACKUP_SSID);
 
   WiFi.onEvent(onWifiDisconnected, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
   connectWiFi();
-  mqtt.setBufferSize(512);
+  mqtt.setBufferSize(6144);   // lenh IR tho toi 600 xung (v0.11.0)
   mqtt.setKeepAlive(30);
   mqtt.setCallback(onMessage);
 }
 
 void loop() {
   handleIrReceive();   // nghe remote ca khi mat mang (van dong bo trang thai du kien)
+  if (irCaptureUntil && !irCapturing()) {      // het gio hoc ma khong nghe thay gi
+    irCaptureUntil = 0;
+    JsonDocument res;
+    res["cfg_id"] = irCaptureId;
+    res["ok"] = false;
+    res["error"] = "timeout";
+    publishCfgResult(res);
+  }
   pollPresence();
   maybeRetryClimate();
 
@@ -948,6 +1226,20 @@ void loop() {
   brokerLostSince = 0;
 
   mqtt.loop();
+
+  if (pairingMode) {
+    if (restartPending) {
+      mqtt.disconnect();
+      delay(300);
+      ESP.restart();
+    }
+    if (lastHello == 0 || millis() - lastHello >= 10000) {     // chao Pi moi 10 s
+      lastHello = millis();
+      String hello = String("{\"mac\":\"") + WiFi.macAddress() + "\",\"fw\":\"" FW_VERSION "\"}";
+      mqtt.publish(T_HELLO.c_str(), hello.c_str());
+    }
+    return;
+  }
 
   if (cfgPending) {
     applyPendingConfig();

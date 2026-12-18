@@ -12,7 +12,7 @@ android {
         applicationId = "vn.pbl5.smartac"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1101
+        versionCode = 1102
         versionName = "0.11.0"
     }
 

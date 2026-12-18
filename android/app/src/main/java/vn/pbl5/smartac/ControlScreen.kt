@@ -48,7 +48,7 @@ private const val T_MIN = 16
 private const val T_MAX = 30
 
 @Composable
-fun ControlScreen(vm: AppViewModel, onBack: () -> Unit, openIr: () -> Unit) {
+fun ControlScreen(vm: AppViewModel, onBack: () -> Unit, openIr: () -> Unit, openSchedules: () -> Unit) {
     BackHandler(onBack = onBack)
     val r = vm.room
     var fixOpen by remember { mutableStateOf(false) }
@@ -63,7 +63,7 @@ fun ControlScreen(vm: AppViewModel, onBack: () -> Unit, openIr: () -> Unit) {
             },
             onBack = onBack,
         )
-        if (r == null) Hint("Chưa có dữ liệu phòng.") else ControlBody(vm, r) { fixOpen = true }
+        if (r == null) Hint("Chưa có dữ liệu phòng.") else ControlBody(vm, r, openSchedules) { fixOpen = true }
     }
     if (fixOpen && r != null) {
         val actualOn = r.power != "on"
@@ -198,7 +198,7 @@ private fun VoteButton(label: String, color: Color, tint: Color, enabled: Boolea
 }
 
 @Composable
-private fun ControlBody(vm: AppViewModel, r: RoomView, openFix: () -> Unit) {
+private fun ControlBody(vm: AppViewModel, r: RoomView, openSchedules: () -> Unit, openFix: () -> Unit) {
     val p = LocalPalette.current
     val me = vm.me
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -263,6 +263,7 @@ private fun ControlBody(vm: AppViewModel, r: RoomView, openFix: () -> Unit) {
             }
         }
 
+        ScheduleEntry(vm, openSchedules)
         VoteCard(vm)
         vm.notice?.let { Hint(it) }
 

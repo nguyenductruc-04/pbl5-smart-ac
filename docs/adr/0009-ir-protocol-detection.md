@@ -30,3 +30,7 @@ Commercial universal controllers (Sensibo, Broadlink, Tado) let the user point t
 
 - **Automatic trial of every protocol until the AC beeps.** Needs a microphone or a person listening anyway, and sends dozens of frames, some of which may change modes unexpectedly.
 - **Keep the protocol in the gateway only and send it with every command.** Works, but the node could no longer act offline (overheard remote while the broker is down) and two sources of truth could disagree.
+
+## Addendum (v0.11.0): KELON168
+
+Some protocols are decoded by IRremoteESP8266 but not offered through `IRac`, so `isProtocolSupported()` refuses them. KELON168 (Hisense/Kelon `RCH-R…` remotes, also found on Sumikura units) is the first one the node handles itself with the library's `IRKelon168Ac` class. The frame carries both a "power button pressed" toggle bit and the real on/off bit; the node sets the toggle only when the on/off state changes, otherwise a temperature change would switch the unit off.

@@ -11,6 +11,13 @@ pattern write home/%u/config_result
 pattern read  home/%u/command
 pattern read  home/%u/config
 
+# Ghep node (v0.11.0, ADR 0012): node moi dang nhap bang tai khoan chung `pair` voi client_id = pair-xxxxxx.
+# %c = client_id -> moi node chi doc duoc tai khoan Pi cap cho chinh no.
+pattern read  pair/%c/assign
+user pair
+topic write pair/+/hello
+
 # Gateway duoc toan quyen tren cay home/#
 user gateway
 topic readwrite home/#
+topic readwrite pair/#

@@ -32,7 +32,10 @@ BRANDS: dict[str, list[str]] = {
     "Electrolux / Electra": ["ELECTRA_AC"],
     "Carrier": ["CARRIER_AC64", "CARRIER_AC128"],
     "TCL": ["TCL112AC", "TCL96AC"],
-    "Kelon / Hisense": ["KELON", "KELON168"],
+    "Kelon / Hisense": ["KELON168", "KELON"],
+    # Remote RCH-RUY-0 (chu RCH-R... in o mat sau, cung ho voi RCH-R0Y3 cua Kelon/Hisense). Khong phai may
+    # Sumikura nao cung dung remote nay: kiem tra bang "Nhan dien remote". KELON168 do firmware 0.11.0 tu ma hoa.
+    "Sumikura (remote RCH-…)": ["KELON168"],
     "Whirlpool": ["WHIRLPOOL_AC"],
     "Sanyo": ["SANYO_AC", "SANYO_AC88"],
 }

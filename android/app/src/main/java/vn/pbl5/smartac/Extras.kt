@@ -66,6 +66,7 @@ object Icons {
     val Back = strokeIcon("back", "M15 5l-7 7 7 7")
     val Chevron = strokeIcon("chevron", "M9 5l7 7-7 7")
     val Plus = strokeIcon("plus", "M5 12h14M12 5v14", width = 2.2f)
+    val Clock = strokeIcon("clock", "M12 3a9 9 0 1 1 0 18a9 9 0 1 1 0-18", "M12 7.5V12l3 2", width = 1.9f)
     val Minus = strokeIcon("minus", "M5 12h14", width = 2.2f)
     val Power = strokeIcon("power", "M12 3v8", "M6.3 6.8a8 8 0 1 0 11.4 0", width = 2.2f)
     val Wifi = strokeIcon("wifi", "M5 12.5a10 10 0 0 1 14 0", "M8.5 16a5 5 0 0 1 7 0", "M12 19.5h.01")
@@ -81,14 +82,19 @@ object Icons {
     val Ac = strokeIcon("ac", "M3 7h18v6H3z", "M6 13v1M10 13v3M14 13v3M18 13v1M6 10h4", width = 1.9f)
     val Remote = strokeIcon("remote", "M10 6h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z",
         "M10.5 10h3M10.5 13h3M10.5 16h3", "M9 3.2a5 5 0 0 1 6 0", width = 1.6f)
+    val Tv = strokeIcon("tv", "M4 6h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z", "M9 21h6", width = 1.8f)
+    val Speaker = strokeIcon("speaker", "M7 3h10a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z",
+        "M12 10.5a3.5 3.5 0 1 1 0 7a3.5 3.5 0 1 1 0-7", "M12 6.5h.01", width = 1.8f)
+    val Bulb = strokeIcon("bulb", "M9 18h6M10 21h4", "M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z", width = 1.8f)
+    val Box = strokeIcon("box", "M4 9h16v8H4z", "M7 13h.01M17 13h-6", width = 1.8f)
     val Face = strokeIcon("face", "M12 3a9 9 0 1 1 0 18a9 9 0 1 1 0-18", "M9 10h.01M15 10h.01", width = 1.7f)
 }
 
 // ------------------------------------------------------------------ khoi dung chung
 /** Khung trang: nen, le, cuon doc. */
 @Composable
-fun Hint(text: String, color: Color = LocalPalette.current.ink2, center: Boolean = false) {
-    Text(text, style = MaterialTheme.typography.bodySmall, color = color,
+fun Hint(text: String, color: Color = LocalPalette.current.ink2, center: Boolean = false, modifier: Modifier = Modifier) {
+    Text(text, style = MaterialTheme.typography.bodySmall, color = color, modifier = modifier,
         textAlign = if (center) TextAlign.Center else null)
 }
 

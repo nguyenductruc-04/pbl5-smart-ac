@@ -56,6 +56,21 @@ data class IrInfo(
     val brands: Map<String, List<String>>,
 )
 
+/** Hen gio dieu hoa (v0.11.0, ADR 0011). */
+data class Schedule(
+    val id: Int, val kind: String, val summary: String, val whenText: String, val enabled: Boolean,
+    val nextRunTs: Double?, val lastStatus: String?, val lastDetail: String?, val createdBy: String?, val waitingRetry: Boolean,
+)
+
+/** Thiet bi IR khac trong phong (v0.11.0): TV, quat... va cac nut da hoc. */
+data class RemoteButton(val id: Int, val name: String, val detail: String, val lastSentTs: Double?)
+data class Remote(val id: Int, val name: String, val kind: String, val buttons: List<RemoteButton>)
+
+data class PendingNode(val node: String, val mac: String, val fw: String)
+
+/** room01 -> "Phòng 1" */
+fun roomName(id: String): String = "Phòng ${id.removePrefix("room").trimStart('0').ifBlank { id }}"
+
 data class Member(val username: String, val displayName: String, val role: String)
 
 data class Me(val username: String, val displayName: String, val role: String) {
@@ -119,6 +134,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var room by mutableStateOf<RoomView?>(null)
         private set
     var noRooms by mutableStateOf(false)
+    /** Cac phong co node (v0.11.0): Home hien hang chon phong khi co tu 2 phong. */
+    var roomIds by mutableStateOf<List<String>>(emptyList())
+        private set
+    private var selectedRoom: String? = null
+    /** Node moi dang xin ghep (ADR 0012), chi quan tri vien thay. */
+    var pendingNodes by mutableStateOf<List<PendingNode>>(emptyList())
+        private set
         private set
     var linkError by mutableStateOf<String?>(null)
         private set
@@ -158,6 +180,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var activity by mutableStateOf<List<Activity>>(emptyList())
         private set
     var notifyEnabled by mutableStateOf(true)
+        private set
+    var remotes by mutableStateOf<List<Remote>>(emptyList())
+        private set
+    var schedules by mutableStateOf<List<Schedule>>(emptyList())
+        private set
+    /** Dang cho nguoi dung bam remote de hoc nut (id thiet bi). */
+    var learningRemote by mutableStateOf<Int?>(null)
         private set
 
     init {
@@ -346,6 +375,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         refresh()
         loadExtras(series = true)
         loadActivity()
+        loadRemotes()
+        loadSchedules()
         if (me?.role == "admin") {
             loadMembers()
             loadIr()
@@ -385,6 +416,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     if (me?.role == "admin" && ticks % 5 == 0) loadMembers()
                     if (me?.role == "admin" && (ticks % 10 == 0 || ir?.learnActive == true)) loadIr()
                     if (ticks % 5 == 0) loadExtras(series = ticks % 20 == 0)
+                    if (ticks % 10 == 0) loadRemotes()
+                    if (ticks % 5 == 0) loadSchedules()
                 } catch (e: ApiException) {
                     if (e.status == 401 || e.code == "ACCOUNT_PENDING") {
                         signedOut(explain(e))
@@ -408,12 +441,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun refresh() {
         val a = api ?: return
         val rooms = a.call("GET", "/rooms").getJSONArray("rooms")
-        if (rooms.length() == 0) {
+        val ids = (0 until rooms.length()).map { rooms.getJSONObject(it).getString("room") }
+        roomIds = ids
+        if (ids.isEmpty()) {
             noRooms = true
             room = null
         } else {
             noRooms = false
-            room = RoomView.from(a.call("GET", "/rooms/" + rooms.getJSONObject(0).getString("room")))
+            val pick = selectedRoom?.takeIf { it in ids } ?: ids.first()
+            room = RoomView.from(a.call("GET", "/rooms/$pick"))
         }
         linkError = null
     }
@@ -459,6 +495,58 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ------------------------------------------------------------ goi y, bieu do, che do mang
+    /** Doi phong dang xem tren Home va man dieu khien. */
+    fun selectRoom(id: String) {
+        if (id == room?.id) return
+        selectedRoom = id
+        viewModelScope.launch {
+            runCatching {
+                refresh()
+                loadExtras(series = true)
+                loadRemotes()
+                loadSchedules()
+                if (me?.role == "admin") loadIr()
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ ghep node moi (v0.11.0, ADR 0012)
+    fun loadPendingNodes() {
+        val a = api ?: return
+        if (me?.role != "admin") return
+        viewModelScope.launch {
+            runCatching {
+                val arr = a.call("GET", "/nodes/pending").getJSONArray("items")
+                pendingNodes = (0 until arr.length()).map {
+                    val j = arr.getJSONObject(it)
+                    PendingNode(j.getString("node"), j.optString("mac"), j.optString("fw"))
+                }
+            }
+        }
+    }
+
+    fun approveNode(node: String, done: (String) -> Unit) {
+        val a = api ?: return
+        viewModelScope.launch {
+            busy = true
+            try {
+                val res = a.call("POST", "/nodes/pending/$node/approve")
+                val id = res.getString("room")
+                pendingNodes = pendingNodes.filter { it.node != node }
+                selectedRoom = id
+                done("Đã thêm ${roomName(id)}. Node đang khởi động lại, khoảng 20 giây nữa sẽ có số đo.")
+            } catch (e: ApiException) {
+                done(when (e.code) {
+                    "BROKER_ERROR" -> "Pi chưa được phép tạo tài khoản cho node (xem SETUP Bước 17)."
+                    "NODE_NOT_FOUND" -> "Node không còn chờ ghép, hãy kiểm tra nguồn của node."
+                    else -> explain(e)
+                })
+            } finally {
+                busy = false
+            }
+        }
+    }
+
     private suspend fun loadExtras(series: Boolean) {
         val a = api ?: return
         val id = room?.id ?: return
@@ -534,7 +622,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         "sync" -> Triple("Báo điều hòa thực tế đang ${if (d.optJSONObject("requested")?.optString("power") == "on") "bật" else "tắt"}", who, "info")
                         "allow" -> Triple(what, who, "ac")
                         "skip" -> Triple(what, "$who, điều hòa đã ở trạng thái này", "info")
-                        else -> Triple(what, "$who, bị chặn: ${explain(ApiException(0, d.optString("code"), d.optString("code")))}", "warn")
+                        else -> when (d.optString("code")) {
+                            "SCHEDULE_MISSED" -> Triple("Hẹn giờ bị bỏ qua: $what", "Pi không chạy lúc đến giờ", "warn")
+                            "SCHEDULE_FAILED" -> Triple("Hẹn giờ không chạy được: $what", d.optString("message"), "warn")
+                            else -> Triple(what, "$who, bị chặn: ${explain(ApiException(0, d.optString("code"), d.optString("code")))}", "warn")
+                        }
                     }
                     out.add(Activity(d.optDouble("ts"), title, detail, kind))
                 }
@@ -562,6 +654,155 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             done(err)
         }
     }
+
+    // ------------------------------------------------------------ hen gio (v0.11.0)
+    suspend fun loadSchedules() {
+        val a = api ?: return
+        val id = room?.id ?: return
+        val arr = runCatching { a.call("GET", "/rooms/$id/schedules").getJSONArray("items") }.getOrNull() ?: return
+        schedules = (0 until arr.length()).map { i -> toSchedule(arr.getJSONObject(i)) }
+    }
+
+    private fun toSchedule(j: JSONObject) = Schedule(
+        j.getInt("id"), j.optString("kind"), j.optString("summary"), j.optString("when"), j.optBoolean("enabled"),
+        if (j.isNull("next_run_ts")) null else j.optDouble("next_run_ts"),
+        if (j.isNull("last_status")) null else j.optString("last_status"),
+        if (j.isNull("last_detail")) null else j.optString("last_detail"),
+        if (j.isNull("created_by")) null else j.optString("created_by"),
+        j.optBoolean("waiting_retry"),
+    )
+
+    /** body: {"kind", "at" | "in_minutes" | "time"+"days", "action"} (xem docs/API.md). */
+    fun addSchedule(body: JSONObject, done: () -> Unit) {
+        val a = api ?: return
+        val id = room?.id ?: return
+        viewModelScope.launch {
+            busy = true
+            notice = try {
+                val s = toSchedule(a.call("POST", "/rooms/$id/schedules", body))
+                loadSchedules()
+                done()
+                "Đã hẹn giờ: ${s.summary}, ${s.whenText}."
+            } catch (e: ApiException) {
+                explain(e)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun setScheduleEnabled(s: Schedule, on: Boolean) {
+        val a = api ?: return
+        viewModelScope.launch {
+            notice = try {
+                a.call("PATCH", "/schedules/${s.id}", JSONObject().put("enabled", on))
+                loadSchedules()
+                null
+            } catch (e: ApiException) {
+                explain(e)
+            }
+        }
+    }
+
+    fun deleteSchedule(s: Schedule) {
+        val a = api ?: return
+        viewModelScope.launch {
+            notice = try {
+                a.call("DELETE", "/schedules/${s.id}")
+                loadSchedules()
+                "Đã xóa hẹn giờ."
+            } catch (e: ApiException) {
+                explain(e)
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ thiet bi IR khac (v0.11.0)
+    private suspend fun loadRemotes() {
+        val a = api ?: return
+        val id = room?.id ?: return
+        val arr = runCatching { a.call("GET", "/rooms/$id/remotes").getJSONArray("remotes") }.getOrNull() ?: return
+        remotes = (0 until arr.length()).map { i -> toRemote(arr.getJSONObject(i)) }
+    }
+
+    private fun toRemote(j: JSONObject): Remote {
+        val b = j.optJSONArray("buttons")
+        return Remote(
+            j.getInt("id"), j.optString("name"), j.optString("kind", "other"),
+            (0 until (b?.length() ?: 0)).map { k ->
+                val x = b!!.getJSONObject(k)
+                RemoteButton(x.getInt("id"), x.optString("name"), x.optString("detail"),
+                    if (x.isNull("last_sent_ts")) null else x.optDouble("last_sent_ts"))
+            },
+        )
+    }
+
+    private fun remoteAction(done: String?, after: ((JSONObject) -> Unit)? = null, block: suspend (Api) -> JSONObject) {
+        val a = api ?: return
+        viewModelScope.launch {
+            busy = true
+            notice = try {
+                val r = block(a)
+                after?.invoke(r)
+                loadRemotes()
+                done
+            } catch (e: ApiException) {
+                explain(e)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun addRemote(name: String, kind: String, opened: (Int) -> Unit) {
+        val id = room?.id ?: return
+        remoteAction("Đã thêm $name.", { opened(it.getInt("id")) }) {
+            it.call("POST", "/rooms/$id/remotes", JSONObject().put("name", name).put("kind", kind))
+        }
+    }
+
+    fun renameRemote(r: Remote, name: String) = remoteAction("Đã đổi tên.") {
+        it.call("PATCH", "/remotes/${r.id}", JSONObject().put("name", name))
+    }
+
+    fun deleteRemote(r: Remote) = remoteAction("Đã xóa ${r.name}.") { it.call("DELETE", "/remotes/${r.id}") }
+
+    /** Node nghe toi 15 s; xong thi nut moi hien trong danh sach. */
+    fun learnButton(r: Remote, name: String) {
+        val a = api ?: return
+        if (learningRemote != null) return
+        learningRemote = r.id
+        notice = null
+        viewModelScope.launch {
+            notice = try {
+                a.call("POST", "/remotes/${r.id}/buttons/learn", JSONObject().put("name", name).put("seconds", 15), slow = true)
+                loadRemotes()
+                "Đã học nút “$name”. Bấm thử để kiểm tra."
+            } catch (e: ApiException) {
+                explain(e)
+            } finally {
+                learningRemote = null
+            }
+        }
+    }
+
+    fun pressButton(b: RemoteButton) {
+        val a = api ?: return
+        viewModelScope.launch {
+            notice = try {
+                a.call("POST", "/buttons/${b.id}/press")
+                "Đã phát lệnh “${b.name}”."
+            } catch (e: ApiException) {
+                explain(e)
+            }
+        }
+    }
+
+    fun renameButton(b: RemoteButton, name: String) = remoteAction("Đã đổi tên nút.") {
+        it.call("PATCH", "/buttons/${b.id}", JSONObject().put("name", name))
+    }
+
+    fun deleteButton(b: RemoteButton) = remoteAction("Đã xóa nút “${b.name}”.") { it.call("DELETE", "/buttons/${b.id}") }
 
     fun setNotify(on: Boolean) {
         notifyEnabled = on
@@ -776,7 +1017,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     companion object {
-        private val SOURCE_VI = mapOf("app" to "Từ ứng dụng", "rule" to "Tự động", "ai" to "Gợi ý tự động", "remote" to "Remote")
+        private val SOURCE_VI = mapOf("app" to "Từ ứng dụng", "rule" to "Tự động", "ai" to "Gợi ý tự động", "remote" to "Remote",
+            "schedule" to "Hẹn giờ")
 
         fun describeState(j: JSONObject?): String {
             if (j == null) return "Lệnh"

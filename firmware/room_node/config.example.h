@@ -25,10 +25,16 @@
 #define MQTT_PORT      1883
 
 // --- Dinh danh phong ---
+// Cach moi (v0.11.0, ADR 0012): de ROOM_ID "" -> node tu xin ghep, quan tri vien bam "Them" trong app,
+// Pi tu tao ten phong va tai khoan MQTT. Moi node dung CHUNG mot file config.h, khong sua gi tren Pi.
+// Cach cu: dat ROOM_ID (vd. "room01") va tao tai khoan MQTT cung ten tren Pi (SETUP.vi.md Buoc 3).
 // ROOM_ID dong thoi la username MQTT (ACL tren broker dung %u = ROOM_ID).
-#define ROOM_ID        "room01"
+#define ROOM_ID        ""
 #define MQTT_USER      ROOM_ID
-#define MQTT_PASS      "YOUR_MQTT_PASSWORD"
+#define MQTT_PASS      ""
+// Tai khoan ghep chung (tao MOT lan tren Pi: SETUP.vi.md Buoc 17). Chi dung de xin ghep.
+#define PAIR_USER      "pair"
+#define PAIR_PASS      "YOUR_PAIR_PASSWORD"
 
 // --- Chu ky gui telemetry ---
 #define TELEMETRY_INTERVAL_MS  30000UL   // 30 giay

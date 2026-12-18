@@ -19,7 +19,8 @@ import math
 from dataclasses import dataclass, replace
 
 # --- Nguon lenh ---
-MANUAL_SOURCES = frozenset({"remote", "app", "cli"})
+# "schedule": hen gio do nguoi dung dat (v0.11.0) = y cua nguoi, chi den tre -> nhom thu cong
+MANUAL_SOURCES = frozenset({"remote", "app", "cli", "schedule"})
 AUTO_SOURCES = frozenset({"rule", "ai"})
 ALL_SOURCES = MANUAL_SOURCES | AUTO_SOURCES
 

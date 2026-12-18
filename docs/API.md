@@ -156,6 +156,47 @@ Errors: `409 NODE_OFFLINE`, `422 PROTOCOL_NOT_SUPPORTED` (name invalid, or the n
 
 MQTT (`home/<room>/config`, not retained): `{"ir_learn": 60}`, `{"ir_learn": 0}`, `{"cfg_id": "ir-…", "ir": {"protocol": "COOLIX", "model": -1}}`. The node answers the last one on `config_result` with `{"cfg_id", "ok", "ir"}` or `{"cfg_id", "ok": false, "error": "protocol_not_supported"}`. Telemetry carries `ir_protocol` and `ir_model`; learn-mode frames on `ir_event` carry `"learn": true` and `"ac": false` when they are not an AC state.
 
+## Node pairing (v0.11.0, [ADR 0012](adr/0012-node-pairing.md))
+
+Admin only.
+
+| Method | Path | Result |
+|---|---|---|
+| GET | `/api/v1/nodes/pending` | `{"items": [{"node": "pair-a1b2c3", "mac": "…", "fw": "0.11.0", "age_s": 4}]}`: nodes that said hello in the last 60 s |
+| POST | `/api/v1/nodes/pending/{node}/approve` | `201 {"node": "pair-a1b2c3", "room": "room02"}`. Errors: `NODE_NOT_FOUND` (404), `BROKER_OFFLINE` (503), `BROKER_ERROR` (500: sudoers rule missing) |
+
+MQTT: the node publishes `pair/<node>/hello` `{"mac", "fw"}` every 10 s; the gateway answers on `pair/<node>/assign` with `{"room", "user", "pass"}` (not retained).
+
+## Schedules (v0.11.0, [ADR 0011](adr/0011-schedules.md))
+
+| Method | Path | Who | What |
+|---|---|---|---|
+| GET | `/rooms/{room}/schedules` | everyone | Schedules with `summary`, `when`, `next_run_ts`, `last_status` (`done`, `failed`, `missed`, `skipped`) |
+| POST | `/rooms/{room}/schedules` | member, admin | See below |
+| PATCH | `/schedules/{id}` | creator, admin | `{"enabled": false}` pauses, `true` resumes (next occurrence) |
+| DELETE | `/schedules/{id}` | creator, admin | Delete |
+
+```json
+{"kind": "once", "in_minutes": 120, "action": {"power": "off"}}
+{"kind": "once", "at": 1797040800, "action": {"power": "on", "mode": "cool", "temp": 26}}
+{"kind": "repeat", "time": "22:00", "days": [0, 1, 2, 3, 4], "action": {"temp_delta": 1}}
+```
+
+`days`: 0 = Monday … 6 = Sunday. `action`: any of `power`, `mode`, `fan`, and `temp` (16–30) or `temp_delta` (−5…+5, not 0); `"power": "off"` alone. Errors `422 BAD_ACTION`, `BAD_TIME`, `BAD_DAYS`; `409 TOO_MANY` (30 active per room). Runs use source `schedule` (manual group of the Safety Layer).
+
+## Other IR devices (v0.11.0, [ADR 0010](adr/0010-learned-ir-remotes.md))
+
+| Method | Path | Who | What |
+|---|---|---|---|
+| GET | `/rooms/{room}/remotes` | everyone | Devices of the room with their learned buttons |
+| POST | `/rooms/{room}/remotes` | admin | `{"name": "TV phòng khách", "kind": "tv"}`; kinds `tv fan speaker light box projector other` |
+| PATCH / DELETE | `/remotes/{id}` | admin | Rename / change kind; delete with all buttons |
+| POST | `/remotes/{id}/buttons/learn` | admin | `{"name": "Nguồn", "seconds": 15}`: waits until the node hears a remote (5–30 s). `201` with the button; `504 LEARN_TIMEOUT`, `422 AC_SIGNAL` (AC remote: use the room instead), `422 SIGNAL_TOO_LONG` |
+| PATCH / DELETE | `/buttons/{id}` | admin | Rename; delete |
+| POST | `/buttons/{id}/press` | member, admin | Node replays the code. `{"sent": true}` means the IR frame was sent, not that the device reacted. `429 TOO_FAST` within 0.3 s in the same room |
+
+A button returns `{"id", "name", "kind": "proto" | "raw", "detail": "NEC 32 bit", "last_sent_ts"}`; the code itself stays on the Pi.
+
 ## Network mode (v0.9.0)
 
 ```bash

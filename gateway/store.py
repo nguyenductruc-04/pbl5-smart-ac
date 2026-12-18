@@ -13,6 +13,9 @@ import sqlite3
 
 import accounts
 import irproto
+import pairing
+import remotes
+import schedules
 from safety import AcState, Policy, RoomView
 
 SCHEMA = """
@@ -80,6 +83,9 @@ def init(conn: sqlite3.Connection) -> None:
     conn.commit()
     accounts.init(conn)
     irproto.init(conn)
+    remotes.init(conn)
+    schedules.init(conn)
+    pairing.init(conn)
 
 
 # ------------------------------------------------------------------ ghi

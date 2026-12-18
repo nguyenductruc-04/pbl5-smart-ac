@@ -26,6 +26,10 @@ MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
 MQTT_USER = os.getenv("MQTT_USER", "gateway")
 MQTT_PASS = os.getenv("MQTT_PASS", "")
 DB_PATH = os.getenv("DB_PATH", str(BASE_DIR / "pbl5.db"))
+# Mui gio cho hen gio (v0.11.0): gio "22:00" trong lich la gio dia phuong nay
+TIMEZONE = os.getenv("TIMEZONE", "Asia/Ho_Chi_Minh")
+# Ghep node (v0.11.0, ADR 0012): file mat khau Mosquitto ma gateway them tai khoan phong moi vao
+MOSQUITTO_PASSWD_FILE = os.getenv("MOSQUITTO_PASSWD_FILE", "/etc/mosquitto/passwd")
 
 # Mang cua Pi (netwatch.py): auto | standalone | home. Xem docs/adr/0006-field-network-and-device-pairing.md
 NETWORK_MODE = os.getenv("NETWORK_MODE", "auto")

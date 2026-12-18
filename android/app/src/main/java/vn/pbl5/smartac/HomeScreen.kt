@@ -25,6 +25,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,13 +37,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 val MODE_NAME = mapOf("cool" to "mát", "dry" to "khô", "fan" to "quạt", "auto" to "tự động", "heat" to "sưởi")
 val FAN_NAME = mapOf("auto" to "quạt tự động", "low" to "quạt thấp", "mid" to "quạt vừa", "high" to "quạt cao")
 
 @Composable
-fun HomeScreen(vm: AppViewModel, openRoom: () -> Unit, openSettings: () -> Unit) {
+fun HomeScreen(vm: AppViewModel, openRoom: () -> Unit, openSettings: () -> Unit, openRemote: (Int) -> Unit) {
     val p = LocalPalette.current
     val me = vm.me
     val r = vm.room
@@ -51,7 +53,7 @@ fun HomeScreen(vm: AppViewModel, openRoom: () -> Unit, openSettings: () -> Unit)
         Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Chào ${me?.displayName ?: ""}", style = MaterialTheme.typography.headlineMedium)
-                Hint(if (r == null) "Chưa có phòng nào" else "1 phòng")
+                Hint(if (r == null) "Chưa có phòng nào" else "${vm.roomIds.size.coerceAtLeast(1)} phòng")
             }
             Box(
                 Modifier.size(44.dp).clip(CircleShape).background(p.ink).clickable(role = Role.Button, onClick = openSettings),
@@ -61,6 +63,9 @@ fun HomeScreen(vm: AppViewModel, openRoom: () -> Unit, openSettings: () -> Unit)
             }
         }
         LinkChip(vm)
+        if (vm.roomIds.size > 1) {
+            Segmented(vm.roomIds.map { it to roomName(it) }, r?.id) { vm.selectRoom(it) }
+        }
 
         if (r == null) {
             Panel { Hint("Chưa có node nào báo về. Cắm điện node trong phòng rồi đợi khoảng một phút.") }
@@ -77,6 +82,7 @@ fun HomeScreen(vm: AppViewModel, openRoom: () -> Unit, openSettings: () -> Unit)
                 }
             }
         }
+        if (r != null) OtherDevices(vm, openRemote)
         vm.notice?.let { Hint(it) }
 
         Box(
@@ -92,13 +98,47 @@ fun HomeScreen(vm: AppViewModel, openRoom: () -> Unit, openSettings: () -> Unit)
         }
     }
     if (addRoomInfo) {
+        val admin = me?.role == "admin"
+        var result by remember { mutableStateOf<String?>(null) }
+        if (admin) {
+            LaunchedEffect(Unit) {          // hoi Pi moi 3 s trong luc hop thoai mo
+                while (true) {
+                    vm.loadPendingNodes()
+                    delay(3000)
+                }
+            }
+        }
         AlertDialog(
             onDismissRequest = { addRoomInfo = false },
             title = { Text("Thêm phòng") },
             text = {
-                Text("Mỗi phòng cần một node. Nạp firmware cho node mới, đặt ROOM_ID khác (ví dụ room02) và tạo tài khoản MQTT cho node trên Pi. Khi node gửi số đo đầu tiên, phòng tự hiện ở đây.")
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (!admin) {
+                        Text("Chỉ quản trị viên thêm được phòng mới.")
+                    } else {
+                        Text("Cắm điện node mới (nạp firmware chung, không cần sửa gì trên Pi). " +
+                            "Khoảng 30 giây sau, node hiện ở đây.")
+                        if (vm.pendingNodes.isEmpty()) {
+                            Hint("Đang tìm node mới...")
+                        }
+                        vm.pendingNodes.forEach { n ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("Node ${n.node.removePrefix("pair-").uppercase()}",
+                                        style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                    Hint(listOf(n.mac, n.fw.takeIf { it.isNotBlank() }?.let { "firmware $it" })
+                                        .filterNotNull().filter { it.isNotBlank() }.joinToString(", "))
+                                }
+                                TextButton(onClick = { vm.approveNode(n.node) { result = it } }, enabled = !vm.busy) {
+                                    Text("Thêm")
+                                }
+                            }
+                        }
+                        result?.let { Hint(it, color = p.blueStroke) }
+                    }
+                }
             },
-            confirmButton = { TextButton(onClick = { addRoomInfo = false }) { Text("Đã hiểu") } },
+            confirmButton = { TextButton(onClick = { addRoomInfo = false }) { Text("Xong") } },
         )
     }
 }

@@ -88,13 +88,18 @@ private fun MainShell(vm: AppViewModel) {
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f).fillMaxWidth()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
-            when (detail) {
-                "room" -> ControlScreen(vm, back) { detail = "ir" }
-                "members" -> MembersScreen(vm) { detail = null }
-                "ir" -> IrScreen(vm) { detail = null }
-                "network" -> NetworkScreen(vm) { detail = null }
+            val d = detail
+            when {
+                d != null && d.startsWith("remote:") -> RemoteScreen(vm, d.removePrefix("remote:").toInt(), back)
+                d == "room" -> ControlScreen(vm, back, openIr = { detail = "ir" }, openSchedules = { detail = "schedules" })
+                d == "schedules" -> SchedulesScreen(vm, onBack = { detail = "room" }, onNew = { detail = "schedule-new" })
+                d == "schedule-new" -> NewScheduleScreen(vm) { detail = "schedules" }
+                d == "members" -> MembersScreen(vm) { detail = null }
+                d == "ir" -> IrScreen(vm) { detail = null }
+                d == "network" -> NetworkScreen(vm) { detail = null }
                 else -> when (tab) {
-                    Tab.HOME -> HomeScreen(vm, openRoom = { detail = "room" }, openSettings = { tab = Tab.SETTINGS })
+                    Tab.HOME -> HomeScreen(vm, openRoom = { detail = "room" }, openSettings = { tab = Tab.SETTINGS },
+                        openRemote = { detail = "remote:$it" })
                     Tab.HISTORY -> HistoryScreen(vm)
                     Tab.SETTINGS -> SettingsScreen(vm) { detail = it }
                 }

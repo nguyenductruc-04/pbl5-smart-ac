@@ -16,6 +16,7 @@ import time
 import paho.mqtt.client as mqtt
 
 import irproto
+import pairing
 import safety
 import settings
 import store
@@ -120,6 +121,7 @@ class Gateway:
             log.warning("Dong ho he thong da bi lui: da chinh lai cac moc thoi gian cua Safety Layer")
         self._waiters: dict[str, tuple[threading.Event, dict]] = {}
         self._waiters_lock = threading.Lock()
+        self.pending = pairing.Pending()
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="pbl5-gateway")
         self.client.username_pw_set(settings.MQTT_USER, settings.MQTT_PASS)
         self.client.on_connect = self.on_connect
@@ -139,6 +141,7 @@ class Gateway:
             ("home/+/command_result", 1),
             ("home/+/ir_event", 1),
             ("home/+/config_result", 1),
+            ("pair/+/hello", 0),
         ])
 
     def on_disconnect(self, client, userdata, flags, reason_code, properties):
@@ -147,6 +150,11 @@ class Gateway:
     # ---------------------------------------------------------------
     def on_message(self, client, userdata, msg):
         parts = msg.topic.split("/")
+        if len(parts) == 3 and parts[0] == "pair" and parts[2] == "hello":
+            again = self.pending.hello(parts[1], msg.payload.decode("utf-8", errors="replace"))
+            if again:
+                self.publish_pair_assign(parts[1], again)
+            return
         if len(parts) != 3 or parts[0] != "home":
             return
         _, room, kind = parts
@@ -326,6 +334,13 @@ class Gateway:
         if not self.client.is_connected():
             return False
         self.client.publish(f"home/{room}/config", json.dumps(payload), qos=1)
+        return True
+
+    def publish_pair_assign(self, node: str, payload: dict) -> bool:
+        """Gui ten phong + tai khoan MQTT cho node dang xin ghep (ADR 0012). KHONG retained."""
+        if not self.client.is_connected():
+            return False
+        self.client.publish(f"pair/{node}/assign", json.dumps(payload), qos=1)
         return True
 
     def publish_net_hint(self, room: str, net: str) -> bool:

@@ -30,7 +30,10 @@ import advisor as advisor_mod
 import control
 import irproto
 import netmode
+import pairing as node_pairing
+import remotes
 import safety
+import schedules
 import settings
 import store
 from gateway import Gateway
@@ -129,6 +132,60 @@ class IrConfirmIn(BaseModel):
     works: bool
 
 
+class RemoteIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=40, description="Ten thiet bi, vd 'TV phong khach'")
+    kind: Literal["tv", "fan", "speaker", "light", "box", "projector", "other"] = "other"
+
+
+class RemotePatchIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=40)
+    kind: Literal["tv", "fan", "speaker", "light", "box", "projector", "other"] | None = None
+
+
+class ButtonLearnIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=40, description="Ten nut, vd 'Nguon', 'Tang am'")
+    seconds: int = Field(default=15, ge=5, le=30, description="Thoi gian cho nguoi dung bam remote")
+
+
+class ButtonPatchIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=40)
+
+
+class ScheduleActionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    power: Literal["on", "off"] | None = None
+    mode: Literal["cool", "dry", "fan", "auto", "heat"] | None = None
+    temp: int | None = Field(default=None, ge=16, le=30, description="Dat nhiet do tuyet doi")
+    temp_delta: int | None = Field(default=None, ge=-5, le=5, description="Tang (+) / giam (-) so voi luc chay")
+    fan: Literal["auto", "low", "mid", "high"] | None = None
+
+
+class ScheduleIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["once", "repeat"]
+    at: float | None = Field(default=None, description="once: thoi diem chay (Unix time)")
+    in_minutes: int | None = Field(default=None, ge=1, le=1440, description="once: dem nguoc")
+    time: str | None = Field(default=None, description="repeat: 'HH:MM' gio dia phuong cua Pi")
+    days: list[int] | None = Field(default=None, description="repeat: 0 = thu Hai ... 6 = Chu nhat")
+    action: ScheduleActionIn
+
+
+class SchedulePatchIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+
+
 class SetupIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -218,7 +275,7 @@ REJECT_STATUS = {
 def create_app(gateway: Gateway | None = None, service: control.CommandService | None = None,
                *, api_key: str | None = None, automation_key: str | None = None,
                setup_code: str | None = None, device_id: str | None = None,
-               public_url: str | None = None, clock=time.time) -> FastAPI:
+               public_url: str | None = None, clock=time.time, add_broker_user=None) -> FastAPI:
     api_key = settings.API_KEY if api_key is None else api_key
     automation_key = settings.API_KEY_AUTOMATION if automation_key is None else automation_key
     if len(api_key) < 16:
@@ -258,12 +315,18 @@ def create_app(gateway: Gateway | None = None, service: control.CommandService |
                 args=(app.state.advisor, app.state.service,
                       lambda: sqlite3.connect(settings.DB_PATH, timeout=5.0), stop, settings.ADVISOR_INTERVAL_S),
             ).start()
+        threading.Thread(
+            target=schedules.run_loop, daemon=True, name="schedules",
+            args=(app.state.service, lambda: sqlite3.connect(settings.DB_PATH, timeout=5.0), stop),
+            kwargs={"clock": clock},
+        ).start()
         yield
         stop.set()
         if own_gateway:
             app.state.gateway.stop()
 
     app = FastAPI(title="PBL5 Smart AC Gateway", version=__version__, lifespan=lifespan)
+    app.state.add_broker_user = add_broker_user or node_pairing.broker_add_user
 
     @app.middleware("http")
     async def _security_headers(request: Request, call_next):
@@ -716,6 +779,191 @@ def create_app(gateway: Gateway | None = None, service: control.CommandService |
             raise ApiError(409, "NO_PROTOCOL", "Node chua bao giao thuc dang dung")
         irproto.confirm(db, room, body.works, who.username or "khoa API", clock())
         return ir_info(db, room)
+
+    # ------------------------------------------------------------ hen gio (v0.11.0, ADR 0011)
+    def schedule_error(e: schedules.ScheduleError) -> ApiError:
+        status = {"SCHEDULE_NOT_FOUND": 404, "TOO_MANY": 409}.get(e.code, 422)
+        return ApiError(status, e.code, e.message)
+
+    def own_schedule(db, sid: int, who: Who) -> dict:
+        try:
+            sch = schedules.get(db, sid)
+        except schedules.ScheduleError as e:
+            raise schedule_error(e) from None
+        require_control(who)
+        if not who.is_admin and sch["created_by"] != who.username:
+            raise ApiError(403, "FORBIDDEN", "Chi nguoi tao hoac quan tri vien duoc sua hen gio nay")
+        return sch
+
+    @app.get("/api/v1/rooms/{room}/schedules", tags=["hen gio"])
+    def list_schedules(room: KnownRoom, db: Db):
+        """Hen gio cua phong, lan chay sap toi va ket qua lan gan nhat."""
+        return {"room": room, "timezone": settings.TIMEZONE, "now": clock(), "items": schedules.list_room(db, room)}
+
+    @app.post("/api/v1/rooms/{room}/schedules", tags=["hen gio"], status_code=201)
+    def create_schedule(room: KnownRoom, body: ScheduleIn, who: WhoDep, db: Db):
+        """Hen gio bat, tat, doi che do, dat hoac tang giam nhiet do.
+
+        Den gio, lenh di qua Safety Layer voi nguon `schedule` (nhom thu cong): 16-30 do, van bat khi phong
+        trong, van bao ve may nen; bi chan tam thoi thi thu lai trong 10 phut.
+        """
+        require_control(who)
+        try:
+            return schedules.create(db, room, kind=body.kind, action=body.action.model_dump(exclude_none=True),
+                                    now=clock(), by=who.username or "khoa API", at_ts=body.at,
+                                    in_minutes=body.in_minutes, time_hm=body.time, days=body.days)
+        except schedules.ScheduleError as e:
+            raise schedule_error(e) from None
+
+    # ------------------------------------------------------------ ghep node (v0.11.0, ADR 0012)
+    @app.get("/api/v1/nodes/pending", tags=["ghep node"])
+    def pending_nodes(who: WhoDep):
+        """Node moi dang xin ghep (chao trong 60 s gan nhat). Chi quan tri vien."""
+        require_admin(who)
+        return {"items": app.state.gateway.pending.list()}
+
+    @app.post("/api/v1/nodes/pending/{node}/approve", tags=["ghep node"], status_code=201)
+    def approve_node(node: str, who: WhoDep, db: Db):
+        """Ghep node: chon ten phong, tao tai khoan MQTT rieng va gui xuong node. Chi quan tri vien."""
+        require_admin(who)
+        try:
+            return node_pairing.approve(db, app.state.gateway.pending, app.state.gateway, node,
+                                   by=who.username or "khoa API", add_user=app.state.add_broker_user,
+                                   now=clock())
+        except node_pairing.PairError as e:
+            raise ApiError(e.status, e.code, e.message) from None
+
+    @app.patch("/api/v1/schedules/{sid}", tags=["hen gio"])
+    def update_schedule(sid: int, body: SchedulePatchIn, who: WhoDep, db: Db):
+        own_schedule(db, sid, who)
+        try:
+            return schedules.set_enabled(db, sid, body.enabled, clock())
+        except schedules.ScheduleError as e:
+            raise schedule_error(e) from None
+
+    @app.delete("/api/v1/schedules/{sid}", tags=["hen gio"], status_code=204)
+    def delete_schedule(sid: int, who: WhoDep, db: Db):
+        own_schedule(db, sid, who)
+        schedules.delete(db, sid)
+
+    # ------------------------------------------------------------ thiet bi IR khac: hoc va phat lai (v0.11.0, ADR 0010)
+    press_lock = threading.Lock()
+    last_press: dict[str, float] = {}     # phong -> lan phat gan nhat (node dang ban phat thi cho)
+    PRESS_MIN_GAP_S = 0.3
+
+    def remote_error(e: remotes.RemoteError) -> ApiError:
+        status = {"REMOTE_NOT_FOUND": 404, "BUTTON_NOT_FOUND": 404, "TOO_MANY": 409}.get(e.code, 422)
+        return ApiError(status, e.code, e.message)
+
+    def ask_node(room: str, request: dict, wait_s: float) -> dict | None:
+        """Gui yeu cau `remote` toi node qua topic config, cho config_result cung cfg_id."""
+        gw = app.state.gateway
+        cfg_id = "rm-" + secrets.token_hex(4)
+        waiter = gw.expect_result(cfg_id)
+        if not gw.publish_config(room, {"cfg_id": cfg_id, "remote": request}):
+            gw.take_result(cfg_id)
+            raise ApiError(503, "BROKER_DOWN", "Gateway dang mat ket noi broker MQTT")
+        waiter.wait(wait_s)
+        return gw.take_result(cfg_id)
+
+    @app.get("/api/v1/rooms/{room}/remotes", tags=["thiet bi IR"])
+    def list_remotes(room: KnownRoom, db: Db):
+        """Cac thiet bi hong ngoai khac trong phong (TV, quat...) va cac nut da hoc."""
+        return {"room": room, "remotes": remotes.list_remotes(db, room), "kinds": list(remotes.KINDS)}
+
+    @app.post("/api/v1/rooms/{room}/remotes", tags=["thiet bi IR"], status_code=201)
+    def create_remote(room: KnownRoom, body: RemoteIn, who: WhoDep, db: Db):
+        require_admin(who)
+        try:
+            return remotes.create_remote(db, room, body.name, body.kind, clock())
+        except remotes.RemoteError as e:
+            raise remote_error(e) from None
+
+    @app.patch("/api/v1/remotes/{remote_id}", tags=["thiet bi IR"])
+    def update_remote(remote_id: int, body: RemotePatchIn, who: WhoDep, db: Db):
+        require_admin(who)
+        try:
+            return remotes.update_remote(db, remote_id, body.name, body.kind)
+        except remotes.RemoteError as e:
+            raise remote_error(e) from None
+
+    @app.delete("/api/v1/remotes/{remote_id}", tags=["thiet bi IR"], status_code=204)
+    def delete_remote(remote_id: int, who: WhoDep, db: Db):
+        require_admin(who)
+        try:
+            remotes.delete_remote(db, remote_id)
+        except remotes.RemoteError as e:
+            raise remote_error(e) from None
+
+    @app.post("/api/v1/remotes/{remote_id}/buttons/learn", tags=["thiet bi IR"], status_code=201)
+    def learn_button(remote_id: int, body: ButtonLearnIn, who: WhoDep, db: Db):
+        """Node nghe mot lan bam nut tren remote goc (toi `seconds` giay) roi luu thanh nut moi.
+
+        Tra ve sau khi node nghe duoc hoac het gio. Lenh cua remote dieu hoa bi tu choi.
+        """
+        require_admin(who)
+        try:
+            room = remotes.get_remote(db, remote_id)["room"]
+        except remotes.RemoteError as e:
+            raise remote_error(e) from None
+        require_online(db, room)
+        res = ask_node(room, {"op": "capture", "timeout": body.seconds}, body.seconds + 3)
+        if res is None:
+            raise ApiError(504, "LEARN_TIMEOUT", "Khong nghe thay remote. Chia remote vao node va bam lai")
+        if not res.get("ok"):
+            err = res.get("error")
+            if err == "ac_frame":
+                raise ApiError(422, "AC_SIGNAL", "Day la lenh cua dieu hoa: hay dieu khien dieu hoa o man hinh phong")
+            if err == "too_long":
+                raise ApiError(422, "SIGNAL_TOO_LONG", "Tin hieu qua dai, node khong luu duoc")
+            if err == "timeout":
+                raise ApiError(504, "LEARN_TIMEOUT", "Khong nghe thay remote. Chia remote vao node va bam lai")
+            raise ApiError(502, "NODE_ERROR", f"Node bao loi: {err}")
+        try:
+            btn = remotes.add_button(db, remote_id, body.name, res.get("code"), clock(), who.username or "khoa API")
+        except remotes.RemoteError as e:
+            raise remote_error(e) from None
+        log.info("'%s' hoc nut '%s' (%s) cho thiet bi %d", who.username, body.name, btn["detail"], remote_id)
+        return {"button": btn, "remote": remotes.get_remote(db, remote_id)}
+
+    @app.patch("/api/v1/buttons/{button_id}", tags=["thiet bi IR"])
+    def rename_button(button_id: int, body: ButtonPatchIn, who: WhoDep, db: Db):
+        require_admin(who)
+        try:
+            return remotes.rename_button(db, button_id, body.name)
+        except remotes.RemoteError as e:
+            raise remote_error(e) from None
+
+    @app.delete("/api/v1/buttons/{button_id}", tags=["thiet bi IR"], status_code=204)
+    def delete_button(button_id: int, who: WhoDep, db: Db):
+        require_admin(who)
+        try:
+            remotes.delete_button(db, button_id)
+        except remotes.RemoteError as e:
+            raise remote_error(e) from None
+
+    @app.post("/api/v1/buttons/{button_id}/press", tags=["thiet bi IR"])
+    def press_button(button_id: int, who: WhoDep, db: Db):
+        """Phat lai lenh da hoc. 'sent' = node da phat tin hieu, KHONG co nghia thiet bi da lam theo."""
+        require_control(who)
+        try:
+            btn, room, code = remotes.button(db, button_id)
+        except remotes.RemoteError as e:
+            raise remote_error(e) from None
+        require_online(db, room)
+        now = clock()
+        with press_lock:
+            if now - last_press.get(room, 0.0) < PRESS_MIN_GAP_S:
+                raise ApiError(429, "TOO_FAST", "Bam cham lai mot chut")
+            last_press[room] = now
+        res = ask_node(room, {"op": "send", "code": code}, app.state.service.timeout_s)
+        if res is None:
+            raise ApiError(504, "NODE_TIMEOUT", "Node khong tra loi; firmware node can tu ban 0.11.0")
+        if not res.get("ok"):
+            raise ApiError(502, "NODE_ERROR", f"Node khong phat duoc lenh: {res.get('error')}")
+        remotes.mark_sent(db, button_id, now)
+        log.info("'%s' phat nut '%s' (phong %s)", who.username, btn["name"], room)
+        return {"sent": True, "button": remotes.button(db, button_id)[0]}
 
     # ------------------------------------------------------------ thiet lap lan dau, tai khoan
     def user_out(u: dict) -> dict:
