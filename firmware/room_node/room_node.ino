@@ -152,6 +152,7 @@ const unsigned long IR_LEARN_MAX_S = 300;
 // Hoc lenh remote thiet bi khac (v0.11.0, ADR 0010): nghe MOT lan bam nut, gui ve Pi, Pi luu.
 unsigned long irCaptureUntil = 0;
 String        irCaptureId;
+bool          irCaptureAc = false;   // hoc ma dieu hoa (bang ma rieng, ADR 0013): cho phep khung dieu hoa
 const unsigned long IR_CAPTURE_MAX_S = 30;
 const uint16_t IR_RAW_MAX = 600;                // chuoi xung dai hon -> khong luu (thuong la dieu hoa)
 uint16_t       irRawBuf[IR_RAW_MAX];
@@ -888,12 +889,12 @@ void handleIrReceive() {
   stdAc::state_t rx;
   bool isAc = IRAcUtils::decodeToState(&irResults, &rx) || decodeKelon168(&rx);
   if (irCapturing()) {
-    // Dang hoc nut cho thiet bi khac. Lenh DIEU HOA bi tu choi: dieu hoa phai di qua Safety Layer.
-    finishCapture(isAc ? "ac_frame" : nullptr);
-    if (!isAc) {
-      irrecv.resume();
-      return;
-    }
+    // Dang hoc nut cho thiet bi khac: lenh DIEU HOA bi tu choi (dieu hoa phai di qua Safety Layer),
+    // tru khi Pi dang hoc bang ma dieu hoa ("ac": true, ADR 0013). Dang hoc thi KHONG dong bo
+    // trang thai dieu hoa: khung co the bi giai ma nham giao thuc (vd. Casper -> 37 do).
+    finishCapture((isAc && !irCaptureAc) ? "ac_frame" : nullptr);
+    irrecv.resume();
+    return;
   }
   if (isAc) {
     // Remote dieu hoa: nguoi dung vua bam -> uu tien cao nhat, dong bo trang thai du kien
@@ -1014,6 +1015,7 @@ void handleConfig(byte* payload, unsigned int len) {
       unsigned long s = doc["remote"]["timeout"] | 15UL;
       if (s > IR_CAPTURE_MAX_S) s = IR_CAPTURE_MAX_S;
       irCaptureId    = id;
+      irCaptureAc    = doc["remote"]["ac"] | false;
       irCaptureUntil = millis() + s * 1000UL;
       Serial.printf("[REMOTE] Dang nghe remote %lu s\n", s);
     } else if (op == "send") {

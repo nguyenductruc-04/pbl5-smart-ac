@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import sqlite3
 
+import accodes
 import accounts
 import irproto
 import pairing
@@ -86,6 +87,7 @@ def init(conn: sqlite3.Connection) -> None:
     remotes.init(conn)
     schedules.init(conn)
     pairing.init(conn)
+    accodes.init(conn)
 
 
 # ------------------------------------------------------------------ ghi

@@ -66,6 +66,9 @@ data class Schedule(
 data class RemoteButton(val id: Int, val name: String, val detail: String, val lastSentTs: Double?)
 data class Remote(val id: Int, val name: String, val kind: String, val buttons: List<RemoteButton>)
 
+/** Bang ma dieu hoa da hoc tu remote goc (ADR 0013). keys: "off", "cool-26-auto"... */
+data class AcCodes(val enabled: Boolean, val keys: Set<String>)
+
 data class PendingNode(val node: String, val mac: String, val fw: String)
 
 /** room01 -> "Phòng 1" */
@@ -141,6 +144,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var selectedRoom: String? = null
     /** Node moi dang xin ghep (ADR 0012), chi quan tri vien thay. */
     var pendingNodes by mutableStateOf<List<PendingNode>>(emptyList())
+        private set
+    var acCodes by mutableStateOf<AcCodes?>(null)
+        private set
+    /** Khoa trang thai dang cho node nghe remote (null = khong hoc). */
+    var acLearning by mutableStateOf<String?>(null)
         private set
     var linkError by mutableStateOf<String?>(null)
         private set
@@ -507,6 +515,72 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 loadSchedules()
                 if (me?.role == "admin") loadIr()
             }
+        }
+    }
+
+    // ------------------------------------------------------------ bang ma dieu hoa (v0.11.0, ADR 0013)
+    private fun toAcCodes(j: JSONObject): AcCodes {
+        val arr = j.optJSONArray("keys")
+        return AcCodes(j.optBoolean("enabled"), (0 until (arr?.length() ?: 0)).map { arr!!.getString(it) }.toSet())
+    }
+
+    fun loadAcCodes() {
+        val a = api ?: return
+        val id = room?.id ?: return
+        viewModelScope.launch { runCatching { acCodes = toAcCodes(a.call("GET", "/rooms/$id/ac-codes")) } }
+    }
+
+    /** Node nghe mot lan bam remote; remote phai dang hien dung trang thai `key`. onOk: hoc xong. */
+    fun learnAcCode(key: String, onOk: () -> Unit) {
+        val a = api ?: return
+        val id = room?.id ?: return
+        val body = JSONObject().put("seconds", 20)
+        if (key == "off") body.put("power", "off") else {
+            val parts = key.split("-")
+            body.put("power", "on").put("mode", parts[0]).put("temp", parts[1].toInt()).put("fan", parts[2])
+        }
+        acLearning = key
+        notice = null
+        viewModelScope.launch {
+            try {
+                a.call("POST", "/rooms/$id/ac-codes/learn", body, slow = true)
+                acCodes = toAcCodes(a.call("GET", "/rooms/$id/ac-codes"))
+                onOk()
+            } catch (e: ApiException) {
+                notice = when (e.code) {
+                    "LEARN_TIMEOUT" -> "Không nghe thấy remote. Chĩa remote vào node và bấm lại."
+                    "SIGNAL_TOO_LONG" -> "Tín hiệu quá dài, node không lưu được."
+                    else -> explain(e)
+                }
+            } finally {
+                acLearning = null
+            }
+        }
+    }
+
+    fun setAcCodesMode(on: Boolean) {
+        val a = api ?: return
+        val id = room?.id ?: return
+        viewModelScope.launch {
+            busy = true
+            notice = try {
+                acCodes = toAcCodes(a.call("PUT", "/rooms/$id/ac-codes/mode", JSONObject().put("enabled", on)))
+                refresh()
+                if (on) "Đang điều khiển bằng mã đã học. Trạng thái chưa học sẽ bị từ chối." else "Đã quay về dùng giao thức."
+            } catch (e: ApiException) {
+                if (e.code == "NO_CODES") "Học ít nhất một trạng thái trước." else explain(e)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun clearAcCodes() {
+        val a = api ?: return
+        val id = room?.id ?: return
+        viewModelScope.launch {
+            runCatching { acCodes = toAcCodes(a.call("DELETE", "/rooms/$id/ac-codes")) }
+            notice = "Đã xóa bảng mã."
         }
     }
 

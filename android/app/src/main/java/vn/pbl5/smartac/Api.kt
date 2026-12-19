@@ -103,5 +103,6 @@ fun explain(e: ApiException): String = when (e.code) {
     "BAD_DAYS" -> "Chọn ít nhất một ngày trong tuần."
     "BAD_ACTION" -> "Chọn ít nhất một thay đổi cho điều hòa."
     "SCHEDULE_NOT_FOUND" -> "Hẹn giờ này không còn nữa."
+    "NOT_LEARNED" -> "Chưa học trạng thái này từ remote. Vào Nhận diện điều hòa → Học từ remote."
     else -> e.message
 }

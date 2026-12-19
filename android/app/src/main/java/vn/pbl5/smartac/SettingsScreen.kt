@@ -270,7 +270,7 @@ fun NetworkScreen(vm: AppViewModel, onBack: () -> Unit) {
 
 // ------------------------------------------------------------------ nhan dien dieu hoa (giao thuc IR)
 @Composable
-fun IrScreen(vm: AppViewModel, onBack: () -> Unit) {
+fun IrScreen(vm: AppViewModel, onBack: () -> Unit, openLearn: () -> Unit) {
     BackHandler(onBack = onBack)
     val p = LocalPalette.current
     val ir = vm.ir
@@ -329,6 +329,15 @@ fun IrScreen(vm: AppViewModel, onBack: () -> Unit) {
                 }
             }
             vm.notice?.let { Hint(it) }
+            Panel(radius = 20.dp, onClick = openLearn) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Không giao thức nào khớp?", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                        Hint("Học lần lượt từng trạng thái từ remote gốc (vd. điều hòa Casper).")
+                    }
+                    Icon(Icons.Chevron, contentDescription = null, tint = p.muted, modifier = Modifier.size(16.dp))
+                }
+            }
             SectionTitle("Chọn theo hãng điều hòa")
             val b = brand
             if (b == null) {

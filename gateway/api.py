@@ -25,6 +25,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+import accodes
 import accounts
 import advisor as advisor_mod
 import control
@@ -144,6 +145,23 @@ class RemotePatchIn(BaseModel):
 
     name: str | None = Field(default=None, min_length=1, max_length=40)
     kind: Literal["tv", "fan", "speaker", "light", "box", "projector", "other"] | None = None
+
+
+class AcCodeLearnIn(BaseModel):
+    """Mot trang thai dieu hoa can hoc tu remote goc (ADR 0013). Tat thi chi can power."""
+    model_config = ConfigDict(extra="forbid")
+
+    power: Literal["on", "off"]
+    mode: Literal["cool", "dry", "fan", "auto", "heat"] | None = None
+    temp: int | None = Field(default=None, ge=16, le=30)
+    fan: Literal["auto", "low", "mid", "high"] = "auto"
+    seconds: int = Field(default=15, ge=5, le=30)
+
+
+class AcCodesModeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
 
 
 class ButtonLearnIn(BaseModel):
@@ -865,6 +883,56 @@ def create_app(gateway: Gateway | None = None, service: control.CommandService |
             raise ApiError(503, "BROKER_DOWN", "Gateway dang mat ket noi broker MQTT")
         waiter.wait(wait_s)
         return gw.take_result(cfg_id)
+
+    # ------------------------------------------------------------ bang ma dieu hoa da hoc (ADR 0013)
+    def codes_error(e: accodes.CodeError) -> ApiError:
+        return ApiError(e.status, e.code, e.message)
+
+    @app.get("/api/v1/rooms/{room}/ac-codes", tags=["bang ma dieu hoa"])
+    def get_ac_codes(room: KnownRoom, db: Db):
+        """Cac trang thai dieu hoa da hoc tu remote goc va che do dung bang ma."""
+        return {"room": room, "enabled": accodes.enabled(db, room), "keys": accodes.learned_keys(db, room)}
+
+    @app.post("/api/v1/rooms/{room}/ac-codes/learn", tags=["bang ma dieu hoa"], status_code=201)
+    def learn_ac_code(room: KnownRoom, body: AcCodeLearnIn, who: WhoDep, db: Db):
+        """Node nghe mot lan bam remote dieu hoa (dat san dung trang thai `body`) roi luu khung tho."""
+        require_admin(who)
+        try:
+            key = accodes.key_of(body.power, body.mode, body.temp, body.fan)
+        except accodes.CodeError as e:
+            raise codes_error(e) from None
+        require_online(db, room)
+        res = ask_node(room, {"op": "capture", "timeout": body.seconds, "ac": True}, body.seconds + 3)
+        if res is None or res.get("error") == "timeout":
+            raise ApiError(504, "LEARN_TIMEOUT", "Khong nghe thay remote. Chia remote vao node va bam lai")
+        if not res.get("ok"):
+            if res.get("error") == "too_long":
+                raise ApiError(422, "SIGNAL_TOO_LONG", "Tin hieu qua dai, node khong luu duoc")
+            raise ApiError(502, "NODE_ERROR", f"Node bao loi: {res.get('error')}")
+        try:
+            accodes.save(db, room, key, res.get("code"), clock(), who.username or "khoa API")
+        except accodes.CodeError as e:
+            raise codes_error(e) from None
+        return {"room": room, "key": key, "count": len(accodes.learned_keys(db, room))}
+
+    @app.put("/api/v1/rooms/{room}/ac-codes/mode", tags=["bang ma dieu hoa"])
+    def set_ac_codes_mode(room: KnownRoom, body: AcCodesModeIn, who: WhoDep, db: Db):
+        """Bat/tat dieu khien dieu hoa bang bang ma da hoc (thay cho giao thuc cua thu vien)."""
+        require_admin(who)
+        try:
+            accodes.set_enabled(db, room, body.enabled)
+        except accodes.CodeError as e:
+            raise codes_error(e) from None
+        store.mark_uncertain(db, room)
+        return {"room": room, "enabled": body.enabled, "keys": accodes.learned_keys(db, room)}
+
+    @app.delete("/api/v1/rooms/{room}/ac-codes", tags=["bang ma dieu hoa"])
+    def delete_ac_codes(room: KnownRoom, who: WhoDep, db: Db, key: str | None = None):
+        """Xoa mot trang thai (`?key=cool-26-auto`) hoac ca bang ma (tat luon che do dung bang ma)."""
+        require_admin(who)
+        n = accodes.delete(db, room, key)
+        return {"room": room, "deleted": n, "enabled": accodes.enabled(db, room),
+                "keys": accodes.learned_keys(db, room)}
 
     @app.get("/api/v1/rooms/{room}/remotes", tags=["thiet bi IR"])
     def list_remotes(room: KnownRoom, db: Db):

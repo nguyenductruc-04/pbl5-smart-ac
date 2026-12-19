@@ -265,6 +265,10 @@ class Gateway:
                      data.get("protocol"), expected)
         else:
             state = state_from_fields(data)
+            if state is not None and state.power == "on" and not 16 <= state.temp <= 30:
+                # Nhiet do vo ly (vd. Casper bi giai ma nham thanh ELECTRA_AC: 37 do): khong tin, chi danh dau lech
+                log.warning("[%s] remote bao %s do: khong hop ly -> bo qua, danh dau lech", room, state.temp)
+                state = None
             if state is not None:
                 store.apply_state_change(self.db, room, now, "remote", state, self.policy)
             else:

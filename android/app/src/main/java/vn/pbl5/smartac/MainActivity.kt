@@ -95,7 +95,8 @@ private fun MainShell(vm: AppViewModel) {
                 d == "schedules" -> SchedulesScreen(vm, onBack = { detail = "room" }, onNew = { detail = "schedule-new" })
                 d == "schedule-new" -> NewScheduleScreen(vm) { detail = "schedules" }
                 d == "members" -> MembersScreen(vm) { detail = null }
-                d == "ir" -> IrScreen(vm) { detail = null }
+                d == "ir" -> IrScreen(vm, onBack = { detail = null }, openLearn = { detail = "aclearn" })
+                d == "aclearn" -> AcLearnScreen(vm) { detail = "ir" }
                 d == "network" -> NetworkScreen(vm) { detail = null }
                 else -> when (tab) {
                     Tab.HOME -> HomeScreen(vm, openRoom = { detail = "room" }, openSettings = { tab = Tab.SETTINGS },

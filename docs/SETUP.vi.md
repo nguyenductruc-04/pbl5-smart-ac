@@ -896,6 +896,21 @@ Node cũ (`ROOM_ID "room01"` trong `config.h`) vẫn chạy như trước, khôn
 
 Lỗi `Pi chưa được phép tạo tài khoản` trong app: thiếu hoặc sai file sudoers (bước 17.1.3), hoặc gateway chạy bằng user khác `truc0404`.
 
+## Bước 18: Học điều hòa từ remote khi không giao thức nào khớp (v0.11.0)
+
+[ADR 0013](adr/0013-learned-ac-codes.md). Cần nạp firmware 0.11.0 mới nhất cho node.
+
+1. App → Cài đặt → **Nhận diện điều hòa** → **Không giao thức nào khớp?**
+2. Chọn chế độ cần học (mặc định Mát). Ở mỗi bước, bấm **Học**, rồi trong 20 giây bấm remote để màn hình remote hiện **đúng** trạng thái của bước đó (quạt Tự động). Ví dụ bước "Mát 17°": remote đang 16° thì bấm ▲ một lần.
+3. Học xong, bật **Điều khiển bằng mã đã học**. Thử bật, tắt, đổi nhiệt độ trên màn hình phòng.
+
+| Thử | Đúng khi |
+|---|---|
+| Đổi sang nhiệt độ đã học | Điều hòa bíp và đổi đúng |
+| Đổi sang nhiệt độ chưa học | App báo "Chưa học trạng thái này", điều hòa không nhận lệnh |
+| Tắt rồi bật lại ngay | Bị chặn 3 phút như với giao thức thường |
+| Bấm remote điều hòa khi đang học nút cho TV | Trạng thái điều hòa trên app không đổi |
+
 ## Xử lý lỗi thường gặp
 
 **Dashboard trên điện thoại báo `ERR_SSL_PROTOCOL_ERROR` / "không thể cung cấp kết nối an toàn"**

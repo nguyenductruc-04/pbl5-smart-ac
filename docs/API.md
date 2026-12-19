@@ -156,6 +156,17 @@ Errors: `409 NODE_OFFLINE`, `422 PROTOCOL_NOT_SUPPORTED` (name invalid, or the n
 
 MQTT (`home/<room>/config`, not retained): `{"ir_learn": 60}`, `{"ir_learn": 0}`, `{"cfg_id": "ir-…", "ir": {"protocol": "COOLIX", "model": -1}}`. The node answers the last one on `config_result` with `{"cfg_id", "ok", "ir"}` or `{"cfg_id", "ok": false, "error": "protocol_not_supported"}`. Telemetry carries `ir_protocol` and `ir_model`; learn-mode frames on `ir_event` carry `"learn": true` and `"ac": false` when they are not an AC state.
 
+## Learned AC codes (v0.11.0, [ADR 0013](adr/0013-learned-ac-codes.md))
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/v1/rooms/{room}/ac-codes` | `{"enabled": false, "keys": ["off", "cool-26-auto"]}` |
+| POST | `/api/v1/rooms/{room}/ac-codes/learn` | admin; body `{"power":"on","mode":"cool","temp":26,"fan":"auto","seconds":20}` or `{"power":"off"}`. The node waits for one press. Errors: `LEARN_TIMEOUT`, `SIGNAL_TOO_LONG`, `BAD_STATE` |
+| PUT | `/api/v1/rooms/{room}/ac-codes/mode` | admin; `{"enabled": true}` makes commands replay learned frames (still through the Safety Layer). `NO_CODES` if nothing is learned |
+| DELETE | `/api/v1/rooms/{room}/ac-codes[?key=cool-26-auto]` | admin; delete one state or the whole table (also turns the mode off) |
+
+With the mode on, a command for a state that was not learned returns 409 `NOT_LEARNED`.
+
 ## Node pairing (v0.11.0, [ADR 0012](adr/0012-node-pairing.md))
 
 Admin only.
