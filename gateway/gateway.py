@@ -15,6 +15,8 @@ import time
 
 import paho.mqtt.client as mqtt
 
+import irproto
+import pairing
 import safety
 import settings
 import store
@@ -119,6 +121,7 @@ class Gateway:
             log.warning("Dong ho he thong da bi lui: da chinh lai cac moc thoi gian cua Safety Layer")
         self._waiters: dict[str, tuple[threading.Event, dict]] = {}
         self._waiters_lock = threading.Lock()
+        self.pending = pairing.Pending()
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="pbl5-gateway")
         self.client.username_pw_set(settings.MQTT_USER, settings.MQTT_PASS)
         self.client.on_connect = self.on_connect
@@ -137,6 +140,8 @@ class Gateway:
             ("home/+/status", 1),
             ("home/+/command_result", 1),
             ("home/+/ir_event", 1),
+            ("home/+/config_result", 1),
+            ("pair/+/hello", 0),
         ])
 
     def on_disconnect(self, client, userdata, flags, reason_code, properties):
@@ -145,6 +150,11 @@ class Gateway:
     # ---------------------------------------------------------------
     def on_message(self, client, userdata, msg):
         parts = msg.topic.split("/")
+        if len(parts) == 3 and parts[0] == "pair" and parts[2] == "hello":
+            again = self.pending.hello(parts[1], msg.payload.decode("utf-8", errors="replace"))
+            if again:
+                self.publish_pair_assign(parts[1], again)
+            return
         if len(parts) != 3 or parts[0] != "home":
             return
         _, room, kind = parts
@@ -159,6 +169,8 @@ class Gateway:
                 self.handle_result(room, now, text)
             elif kind == "ir_event":
                 self.handle_ir_event(room, now, text)
+            elif kind == "config_result":
+                self.handle_config_result(room, now, text)
         except Exception:
             log.exception("Loi xu ly ban tin %s", msg.topic)
 
@@ -181,6 +193,10 @@ class Gateway:
              int(bool(data.get("sim"))), data.get("rssi"), data.get("seq"), text),
         )
         self.db.commit()
+        proto = data.get("ir_protocol")
+        if isinstance(proto, str) and irproto.valid_name(proto):
+            model = data.get("ir_model")
+            irproto.report(self.db, room, proto, model if isinstance(model, int) else -1, now)
         presence_txt = {None: "?", 0: "khong", 1: "CO"}[None if presence is None else int(bool(presence))]
         log.info("[%s] temp=%.2f hum=%.1f nguoi=%s%s", room, data["temp"], data["hum"], presence_txt,
                  " (gia lap)" if data.get("sim") else "")
@@ -227,6 +243,14 @@ class Gateway:
             self._reject(room, now, "ir_event json loi", text)
             return
         temp = data.get("temp")
+        if data.get("ac") is False:
+            # Che do nhan dien: tin hieu khong phai remote dieu hoa (hoac giao thuc chua ho tro).
+            # Chi ghi lai de giao dien hien "node co nghe thay", khong dung toi trang thai dieu hoa.
+            self.db.execute("INSERT INTO ir_events(room, ts, protocol, raw) VALUES (?,?,?,?)",
+                            (room, now, data.get("protocol"), text))
+            self.db.commit()
+            log.info("[%s] IR khong phai dieu hoa: %s (%s bit)", room, data.get("protocol"), data.get("bits"))
+            return
         self.db.execute(
             "INSERT INTO ir_events(room, ts, protocol, power, mode, temp, fan, raw)"
             " VALUES (?,?,?,?,?,?,?,?)",
@@ -235,18 +259,38 @@ class Gateway:
         )
         self.db.commit()
         # Nguoi dung bam remote: dong bo trang thai va chan lenh tu dong mot thoi gian
-        expected = settings.IR_PROTOCOL
+        expected = irproto.expected_protocol(self.db, room, settings.IR_PROTOCOL)
         if expected and data.get("protocol") != expected:
             log.info("[%s] remote giao thuc %s khac %s -> khong doi trang thai", room,
                      data.get("protocol"), expected)
         else:
             state = state_from_fields(data)
+            if state is not None and state.power == "on" and not 16 <= state.temp <= 30:
+                # Nhiet do vo ly (vd. Casper bi giai ma nham thanh ELECTRA_AC: 37 do): khong tin, chi danh dau lech
+                log.warning("[%s] remote bao %s do: khong hop ly -> bo qua, danh dau lech", room, state.temp)
+                state = None
             if state is not None:
                 store.apply_state_change(self.db, room, now, "remote", state, self.policy)
             else:
                 store.mark_uncertain(self.db, room)
         log.info("[%s] REMOTE %s: power=%s mode=%s temp=%s fan=%s", room, data.get("protocol"),
                  data.get("power"), data.get("mode"), temp, data.get("fan"))
+
+    def handle_config_result(self, room, now, text):
+        """Node tra loi ban tin cau hinh (doi giao thuc IR; Wi-Fi do push_wifi.py tu theo doi)."""
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            return
+        ir = data.get("ir")
+        if data.get("ok") and isinstance(ir, dict) and irproto.valid_name(ir.get("protocol", "")):
+            model = ir.get("model")
+            if irproto.report(self.db, room, ir["protocol"], model if isinstance(model, int) else -1, now,
+                              from_telemetry=False):
+                store.mark_uncertain(self.db, room)   # giao thuc moi: chua biet dieu hoa dang o trang thai nao
+            log.warning("[%s] doi giao thuc IR -> %s (model %s)", room, ir["protocol"], ir.get("model"))
+        if data.get("cfg_id"):
+            self._notify(data["cfg_id"], data)
 
     def _reject(self, room, now, reason, raw):
         self.db.execute("INSERT INTO rejected(room, ts, reason, raw) VALUES (?,?,?,?)",
@@ -287,6 +331,20 @@ class Gateway:
         if not self.client.is_connected():
             return False
         self.client.publish(f"home/{room}/command", payload, qos=1)
+        return True
+
+    def publish_config(self, room: str, payload: dict) -> bool:
+        """Ban tin cau hinh KHONG retained toi node (doi / nhan dien giao thuc IR)."""
+        if not self.client.is_connected():
+            return False
+        self.client.publish(f"home/{room}/config", json.dumps(payload), qos=1)
+        return True
+
+    def publish_pair_assign(self, node: str, payload: dict) -> bool:
+        """Gui ten phong + tai khoan MQTT cho node dang xin ghep (ADR 0012). KHONG retained."""
+        if not self.client.is_connected():
+            return False
+        self.client.publish(f"pair/{node}/assign", json.dumps(payload), qos=1)
         return True
 
     def publish_net_hint(self, room: str, net: str) -> bool:

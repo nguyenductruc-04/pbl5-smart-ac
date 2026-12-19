@@ -763,6 +763,154 @@ curl -s http://localhost:8000/api/v1/setup/status   # có "public_url": "https:/
 - Mất Internet ở nhà thì chỉ dùng được trong mạng nhà hoặc `SmartAC-Backup`, như trước.
 - Tên miền hết hạn thì chỉ mất truy cập từ xa. Đổi tên miền: sửa Public Hostname trên Cloudflare và `PUBLIC_URL` trong `.env`.
 
+## Bước 14: Nhận diện điều hòa (đổi giao thức IR không cần nạp lại firmware)
+
+Lý do thiết kế: [ADR 0009](adr/0009-ir-protocol-detection.md). Từ bản 0.11.0, node nhớ giao thức IR trong bộ nhớ trong; đổi được trên dashboard hoặc app (chỉ quản trị viên).
+
+### 14.1 Nạp firmware 0.11.0 cho node (một lần)
+
+Mở `firmware/room_node/room_node.ino`, nạp như mọi lần (`config.h` giữ nguyên). Serial Monitor phải in `=== PBL5 Room Node 0.11.0` và dòng `[IR] Giao thuc … (model …)`, với giao thức là `IR_PROTOCOL` đang đặt trong `config.h` (ví dụ `DAIKIN`, hoặc `ELECTRA_AC` nếu đã sửa khi thử máy Casper). Sau khoảng 30 giây, mục **Điều hòa trong phòng** trên dashboard hiện đúng giao thức đó.
+
+`config.h` chỉ được đọc **ở lần khởi động đầu tiên** của firmware 0.11.0. Từ đó node dùng giao thức lưu trong bộ nhớ trong, nên sửa `IR_PROTOCOL` trong `config.h` rồi nạp lại **không còn tác dụng**: đổi giao thức trên dashboard hoặc app.
+
+### 14.2 Nhận diện remote
+
+1. Dashboard (hoặc app) → mục **Điều hòa trong phòng** → **Nhận diện remote**.
+2. Trong 60 giây: cầm remote của điều hòa, chĩa vào node (cách 1–2 m), bấm nút nguồn hoặc đổi nhiệt độ 2–3 lần.
+3. Danh sách hiện các giao thức node nghe được:
+   - Dòng có **"Remote vừa gửi: bật, mát, 25 °C"**: so với màn hình remote. **Khớp** thì bấm **Dùng giao thức này**. **Không khớp** (nhiệt độ vô lý như 37 °C): thư viện đoán sai giao thức, như trường hợp Casper; thử chọn theo hãng ở bước 14.4.
+   - Dòng **UNKNOWN / "không phải giao thức điều hòa đã biết"**: node nghe thấy nhưng thư viện chưa hỗ trợ remote này; thử chọn theo hãng.
+   - Không có dòng nào: đứng gần hơn, chĩa thẳng vào mắt thu (U2) của node.
+
+### 14.3 Thử và xác nhận
+
+Sau khi bấm **Dùng giao thức này**, bấm **Bật thử** (hoặc **Tắt thử**), nghe điều hòa bíp và nhìn đèn dàn lạnh.
+
+- Có phản ứng → **Điều hòa đã phản ứng**. Mục này ghi "… đã xác nhận điều hòa nhận lệnh".
+- Không phản ứng → **Không phản ứng**, rồi thử giao thức khác (dòng tiếp theo trong danh sách, hoặc theo hãng). Kiểm tra cả khoảng cách và hướng LED (Bước kiểm thử IR trong `docs/hardware/ir-circuit.md`).
+
+### 14.4 Chọn theo hãng
+
+**Chọn giao thức theo hãng** → chọn hãng → thử lần lượt từ dòng đầu, mỗi lần **Bật thử** cho tới khi điều hòa phản ứng. Hãng lắp ráp lại (Casper, Nagakawa, Funiki…) không có trong danh sách: dùng nhận diện.
+
+### 14.5 Kiểm thử
+
+| # | Thao tác | Kết quả đúng |
+|---|---|---|
+| 1 | Nhận diện, bấm remote TV | Hiện dòng NEC (hoặc tương tự), "không phải giao thức điều hòa"; trạng thái điều hòa không đổi |
+| 2 | Nhận diện, bấm remote điều hòa | Hiện giao thức điều hòa và trạng thái vừa bấm |
+| 3 | Dùng giao thức, Bật thử | Điều hòa bíp (nếu đúng giao thức) |
+| 4 | Rút điện node, cắm lại | Serial Monitor in đúng giao thức vừa chọn (đã lưu) |
+| 5 | Chọn một giao thức không tồn tại qua API (`PUT …/ir` với `"protocol": "ABC"`) | `422 PROTOCOL_NOT_SUPPORTED` |
+
+## Bước 15: Điều khiển TV, quạt… bằng remote đã học (v0.11.0)
+
+Lý do thiết kế: [ADR 0010](adr/0010-learned-ir-remotes.md). Node học lệnh từ remote gốc của thiết bị hồng ngoại khác rồi phát lại khi bạn bấm trên app. Không cần sửa quyền MQTT (dùng lại topic `config` / `config_result`).
+
+### 15.1 Cập nhật
+
+1. Trên Pi: `cd ~/pbl5-smart-ac && git pull && sudo systemctl restart pbl5-gateway`. Bảng mới trong cơ sở dữ liệu được tạo tự động.
+2. Nạp firmware cho node. Serial Monitor phải in `=== PBL5 Room Node 0.11.0`.
+3. Cài APK mới (0.11.0) đè lên app cũ.
+
+### 15.2 Học nút
+
+1. App, tab **Nhà**, mục **Thiết bị khác** → **Thêm thiết bị** (chỉ quản trị viên), chọn loại (TV, Quạt…) và đặt tên.
+2. Mở thiết bị → **Học nút mới** → đặt tên nút (ví dụ `Nguồn`) → **Bắt đầu nghe**.
+3. Trong 15 giây, cầm remote của thiết bị cách node 0,5–1 m, chĩa vào mắt thu của node và bấm **một lần** đúng nút đó.
+4. Nút mới hiện ra. Chĩa LED của node về phía thiết bị rồi bấm nút trên app để thử.
+
+### 15.3 Kiểm thử
+
+| # | Làm | Kết quả mong đợi |
+|---|---|---|
+| 1 | Học nút Nguồn của TV | Nút hiện với mô tả kiểu `NEC 32 bit` hoặc `tín hiệu thô, … xung`; Serial Monitor in `[REMOTE] -> … byte` |
+| 2 | Bấm nút trên app, LED node hướng về TV | TV bật/tắt; app báo "Đã phát lệnh" |
+| 3 | Học nút nhưng không bấm remote | Sau khoảng 18 giây: "Không nghe thấy remote" và không có nút mới |
+| 4 | Học nút bằng remote **điều hòa** | Báo "Đây là lệnh của điều hòa", không lưu |
+| 5 | Học một nút của quạt hoặc remote không phải NEC (nếu có) | Nút lưu được (thường là tín hiệu thô); bấm thử thiết bị phản ứng |
+| 6 | Rút điện node, bấm nút trên app | "Node trong phòng đang mất kết nối" |
+| 7 | Đăng nhập tài khoản khách | Thấy thiết bị và nút nhưng không bấm được |
+| 8 | Giữ một nút (quản trị viên) → đổi tên, rồi xóa | Tên đổi; nút biến mất |
+
+Ghi lại khoảng cách và góc mà thiết bị còn nhận lệnh: LED hẹp (khoảng ±17°) nên cần hướng đúng.
+
+## Bước 16: Hẹn giờ điều hòa (v0.11.0)
+
+Lý do thiết kế: [ADR 0011](adr/0011-schedules.md). Lịch chạy trên Pi nên điện thoại tắt vẫn chạy; giờ trong lịch là giờ của Pi (`TIMEZONE` trong `.env`, mặc định `Asia/Ho_Chi_Minh`). Kiểm tra giờ Pi: `timedatectl` phải ghi `Time zone: Asia/Ho_Chi_Minh` và `System clock synchronized: yes`; nếu chưa: `sudo timedatectl set-timezone Asia/Ho_Chi_Minh`.
+
+### 16.1 Tạo hẹn giờ
+
+App → phòng → **Hẹn giờ** → **Thêm hẹn giờ**: chọn **Một lần** (giờ, hôm nay hoặc ngày mai), **Đếm ngược** (15 phút … 8 giờ) hoặc **Lặp lại** (giờ và các thứ), rồi chọn việc: Bật (kèm chế độ, nhiệt độ), Tắt, hoặc Đổi cài đặt (chế độ, đặt nhiệt độ, tăng giảm 1–5°).
+
+### 16.2 Kiểm thử
+
+| # | Làm | Kết quả mong đợi |
+|---|---|---|
+| 1 | Điều hòa đang bật, đếm ngược 1 phút: Tắt | Sau 1 phút điều hòa tắt; lịch chuyển "Đã chạy"; tab Lịch sử có dòng nguồn "Hẹn giờ" |
+| 2 | Một lần, 2 phút nữa: Bật, mát, 26° | Điều hòa bật đúng giờ (sai lệch dưới 10 giây) |
+| 3 | Tắt điều hòa bằng app, ngay sau đó đếm ngược 1 phút: Bật | Lịch chờ máy nén nghỉ đủ 3 phút rồi mới bật |
+| 4 | Điều hòa đang bật 26°, đếm ngược 1 phút: giảm 2° | Điều hòa thành 24° |
+| 5 | Điều hòa tắt, đếm ngược 1 phút: chỉ đổi chế độ khô | Lịch báo "bỏ qua", điều hòa không bật |
+| 6 | Lặp lại hôm nay, 2 phút nữa: Tắt | Chạy, rồi "Lần tới" nhảy sang tuần sau |
+| 7 | Rút điện node, đếm ngược 1 phút: Bật; cắm lại trong 5 phút | Lịch chạy khi node có lại; để quá 10 phút thì báo thất bại và có thông báo |
+| 8 | Tạm dừng một lịch lặp bằng công tắc, bật lại | "Lần tới" biến mất rồi hiện lại đúng lần kế tiếp |
+| 9 | Đăng nhập tài khoản khách | Thấy danh sách nhưng không thêm, sửa được |
+
+## Bước 17: Thêm node mới từ app, không cấu hình trên Pi (v0.11.0)
+
+[ADR 0012](adr/0012-node-pairing.md). Làm **một lần** trên Pi, sau đó mỗi node mới chỉ cần nạp firmware chung và bấm "Thêm" trong app.
+
+### 17.1 Một lần trên Pi
+```bash
+cd ~/pbl5-smart-ac && git pull
+# 1. Tài khoản ghép chung (KHÔNG có -c, để giữ các tài khoản cũ). Nhập mật khẩu, ghi lại vào PAIR_PASS
+sudo mosquitto_passwd /etc/mosquitto/passwd pair
+# 2. ACL mới (thêm pair/...)
+sudo cp gateway/mosquitto/acl /etc/mosquitto/acl
+# 3. Cho gateway tạo tài khoản phòng mới và khởi động lại Mosquitto
+sudo install -m 0440 gateway/mosquitto/pbl5-pair.sudoers /etc/sudoers.d/pbl5-pair
+sudo visudo -c                     # phải báo "parsed OK"
+sudo systemctl restart mosquitto
+sudo systemctl restart pbl5-gateway
+# 4. Kiểm tra (chạy bằng user truc0404): xóa mật khẩu sudo đã nhớ, rồi lệnh phải chạy mà không hỏi mật khẩu
+sudo -k; sudo -n /usr/bin/systemctl restart mosquitto && echo OK
+```
+
+### 17.2 Mỗi node mới
+1. Trong `config.h`: `ROOM_ID ""`, `PAIR_PASS` = mật khẩu ở bước 17.1, Wi-Fi như node cũ. Nạp firmware 0.11.0.
+2. Cắm điện. Serial báo `[PAIR] Chua co phong -> cho ghep voi ten pair-xxxxxx`.
+3. App (tài khoản quản trị) → Nhà → **Thêm phòng**. Khoảng 10–30 giây sau, node hiện ra → **Thêm**.
+4. Serial báo `[PAIR] Da duoc ghep vao room02 -> khoi dong lai`. Khoảng 20 giây sau, Home có hàng chọn **Phòng 1 / Phòng 2**.
+
+Node cũ (`ROOM_ID "room01"` trong `config.h`) vẫn chạy như trước, không cần nạp lại.
+
+### 17.3 Thử
+| # | Thử | Kết quả đúng |
+|---|---|---|
+| 1 | Node mới cắm điện | App thấy node trong ≤ 30 s |
+| 2 | Bấm Thêm | Node khởi động lại; có Phòng 2 với số đo |
+| 3 | Lúc ghép | Phòng 1 mất kết nối vài giây (Mosquitto khởi động lại) rồi tự trực tuyến lại |
+| 4 | Điều khiển Phòng 2 | Lệnh đi đúng node mới, node cũ không phát |
+| 5 | Giữ BOOT ≥ 5 s khi node mới khởi động | Node xin ghép lại; bấm Thêm thì vẫn là Phòng 2 |
+
+Lỗi `Pi chưa được phép tạo tài khoản` trong app: thiếu hoặc sai file sudoers (bước 17.1.3), hoặc gateway chạy bằng user khác `truc0404`.
+
+## Bước 18: Học điều hòa từ remote khi không giao thức nào khớp (v0.11.0)
+
+[ADR 0013](adr/0013-learned-ac-codes.md). Cần nạp firmware 0.11.0 mới nhất cho node.
+
+1. App → Cài đặt → **Nhận diện điều hòa** → **Không giao thức nào khớp?**
+2. Chọn chế độ cần học (mặc định Mát). Ở mỗi bước, bấm **Học**, rồi trong 20 giây bấm remote để màn hình remote hiện **đúng** trạng thái của bước đó (quạt Tự động). Ví dụ bước "Mát 17°": remote đang 16° thì bấm ▲ một lần.
+3. Học xong, bật **Điều khiển bằng mã đã học**. Thử bật, tắt, đổi nhiệt độ trên màn hình phòng.
+
+| Thử | Đúng khi |
+|---|---|
+| Đổi sang nhiệt độ đã học | Điều hòa bíp và đổi đúng |
+| Đổi sang nhiệt độ chưa học | App báo "Chưa học trạng thái này", điều hòa không nhận lệnh |
+| Tắt rồi bật lại ngay | Bị chặn 3 phút như với giao thức thường |
+| Bấm remote điều hòa khi đang học nút cho TV | Trạng thái điều hòa trên app không đổi |
+
 ## Xử lý lỗi thường gặp
 
 **Dashboard trên điện thoại báo `ERR_SSL_PROTOCOL_ERROR` / "không thể cung cấp kết nối an toàn"**
@@ -814,4 +962,4 @@ ACL chỉ cho mỗi node ghi và đọc topic của **chính phòng mình**: nod
 3. **Milestone 3 – Cảm biến thật:** SHT3x (I2C, chân 8/9) và HLK-LD2420 (v0.5.0).
 4. **Milestone 4 – Safety Layer + API:** FastAPI, trạng thái dự kiến, chống short-cycling, phân quyền (v0.6.0).
 5. **Milestone 5 – Dashboard và phiếu cảm nhận** (v0.7.0).
-6. **Milestone 6 – Mô hình tiện nghi và gợi ý nhiệt độ** (v0.8.0). Mở rộng: lệnh bị bỏ lỡ, chế độ mạng, tài khoản người dùng (v0.9.0); app Android và truy cập từ xa (v0.10.0).
+6. **Milestone 6 – Mô hình tiện nghi và gợi ý nhiệt độ** (v0.8.0). Mở rộng: lệnh bị bỏ lỡ, chế độ mạng, tài khoản người dùng (v0.9.0); app Android và truy cập từ xa (v0.10.0); nhận diện giao thức IR (v0.11.0).

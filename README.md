@@ -37,6 +37,10 @@ Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | 6 | Comfort model + suggestions (ASHRAE prior, personalised from votes) | Done (v0.8.0); evaluation on real votes pending data |
 | 6+ | Missed-IR recovery, network modes, QR pairing, user accounts with first setup by label and a reset button | v0.9.0 |
 | 7 | Native Android app; remote access over HTTPS through Cloudflare Tunnel | Done (v0.10.0) |
+| 8 | Detect and switch the AC's IR protocol from the dashboard or app, without reflashing | v0.11.0 |
+| 9 | Learn the remotes of other IR devices (TV, fan…) and replay them from the app | v0.11.0 |
+| 10 | Schedules: turn on/off, change mode, set or step the temperature at a time, after a countdown or every week | v0.11.0 |
+| 11 | Add a room from the app: shared firmware, the Pi creates the node's account | v0.11.0 |
 
 ## Dashboard
 

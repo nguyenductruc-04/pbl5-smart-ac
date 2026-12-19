@@ -134,6 +134,82 @@ curl -X POST -H "X-API-Key: $API_KEY" http://gateway.local:8000/api/v1/pairing
  "expires_in_s": 300, "qr": "data:image/svg+xml;charset=utf-8,..."}
 ```
 
+## AC IR protocol (v0.11.0, [ADR 0009](adr/0009-ir-protocol-detection.md))
+
+| Method | Path | Who | Purpose |
+|---|---|---|---|
+| GET | `/rooms/{room}/ir` | signed in | `protocol`, `model`, `confirmed`, `confirmed_by`, `learn` (`active`, `started`, `until`), `detections`, `candidates`, `brands` |
+| POST | `/rooms/{room}/ir/learn` | admin | `{"seconds": 10–300}` (default 60): the node reports every IR frame it hears |
+| DELETE | `/rooms/{room}/ir/learn` | admin | Stop learning |
+| PUT | `/rooms/{room}/ir` | admin | `{"protocol": "COOLIX", "model": -1}`: the node checks and stores it, the API waits for its answer |
+| POST | `/rooms/{room}/ir/confirm` | admin | `{"works": true}` after "Bật thử" made the AC react |
+
+`candidates` groups what the node heard since learning started, AC protocols first:
+
+```json
+[{"protocol": "COOLIX", "ac": true, "count": 2, "model": -1,
+  "last": {"power": "on", "mode": "cool", "temp": 25, "fan": "auto"}},
+ {"protocol": "UNKNOWN", "ac": false, "count": 1, "last": {"bits": 211}}]
+```
+
+Errors: `409 NODE_OFFLINE`, `422 PROTOCOL_NOT_SUPPORTED` (name invalid, or the node cannot send it), `504 NODE_TIMEOUT` (no answer: firmware older than 0.11.0), `409 NO_PROTOCOL` (confirm before the node reported a protocol).
+
+MQTT (`home/<room>/config`, not retained): `{"ir_learn": 60}`, `{"ir_learn": 0}`, `{"cfg_id": "ir-…", "ir": {"protocol": "COOLIX", "model": -1}}`. The node answers the last one on `config_result` with `{"cfg_id", "ok", "ir"}` or `{"cfg_id", "ok": false, "error": "protocol_not_supported"}`. Telemetry carries `ir_protocol` and `ir_model`; learn-mode frames on `ir_event` carry `"learn": true` and `"ac": false` when they are not an AC state.
+
+## Learned AC codes (v0.11.0, [ADR 0013](adr/0013-learned-ac-codes.md))
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/v1/rooms/{room}/ac-codes` | `{"enabled": false, "keys": ["off", "cool-26-auto"]}` |
+| POST | `/api/v1/rooms/{room}/ac-codes/learn` | admin; body `{"power":"on","mode":"cool","temp":26,"fan":"auto","seconds":20}` or `{"power":"off"}`. The node waits for one press. Errors: `LEARN_TIMEOUT`, `SIGNAL_TOO_LONG`, `BAD_STATE` |
+| PUT | `/api/v1/rooms/{room}/ac-codes/mode` | admin; `{"enabled": true}` makes commands replay learned frames (still through the Safety Layer). `NO_CODES` if nothing is learned |
+| DELETE | `/api/v1/rooms/{room}/ac-codes[?key=cool-26-auto]` | admin; delete one state or the whole table (also turns the mode off) |
+
+With the mode on, a command for a state that was not learned returns 409 `NOT_LEARNED`.
+
+`POST /api/v1/rooms/{room}/ir/copy-from/{src}` (admin) copies the IR protocol (sent to the node) and the learned code table from room `src`. The response is `{"protocol": "KELON168", "protocol_error": null, "codes": 16, "codes_enabled": true}`; `protocol_error` is set when the node is offline or refuses the protocol.
+
+## Node pairing (v0.11.0, [ADR 0012](adr/0012-node-pairing.md))
+
+Admin only.
+
+| Method | Path | Result |
+|---|---|---|
+| GET | `/api/v1/nodes/pending` | `{"items": [{"node": "pair-a1b2c3", "mac": "…", "fw": "0.11.0", "age_s": 4}]}`: nodes that said hello in the last 60 s |
+| POST | `/api/v1/nodes/pending/{node}/approve` | `201 {"node": "pair-a1b2c3", "room": "room02"}`. Errors: `NODE_NOT_FOUND` (404), `BROKER_OFFLINE` (503), `BROKER_ERROR` (500: sudoers rule missing) |
+
+MQTT: the node publishes `pair/<node>/hello` `{"mac", "fw"}` every 10 s; the gateway answers on `pair/<node>/assign` with `{"room", "user", "pass"}` (not retained).
+
+## Schedules (v0.11.0, [ADR 0011](adr/0011-schedules.md))
+
+| Method | Path | Who | What |
+|---|---|---|---|
+| GET | `/rooms/{room}/schedules` | everyone | Schedules with `summary`, `when`, `next_run_ts`, `last_status` (`done`, `failed`, `missed`, `skipped`) |
+| POST | `/rooms/{room}/schedules` | member, admin | See below |
+| PATCH | `/schedules/{id}` | creator, admin | `{"enabled": false}` pauses, `true` resumes (next occurrence) |
+| DELETE | `/schedules/{id}` | creator, admin | Delete |
+
+```json
+{"kind": "once", "in_minutes": 120, "action": {"power": "off"}}
+{"kind": "once", "at": 1797040800, "action": {"power": "on", "mode": "cool", "temp": 26}}
+{"kind": "repeat", "time": "22:00", "days": [0, 1, 2, 3, 4], "action": {"temp_delta": 1}}
+```
+
+`days`: 0 = Monday … 6 = Sunday. `action`: any of `power`, `mode`, `fan`, and `temp` (16–30) or `temp_delta` (−5…+5, not 0); `"power": "off"` alone. Errors `422 BAD_ACTION`, `BAD_TIME`, `BAD_DAYS`; `409 TOO_MANY` (30 active per room). Runs use source `schedule` (manual group of the Safety Layer).
+
+## Other IR devices (v0.11.0, [ADR 0010](adr/0010-learned-ir-remotes.md))
+
+| Method | Path | Who | What |
+|---|---|---|---|
+| GET | `/rooms/{room}/remotes` | everyone | Devices of the room with their learned buttons |
+| POST | `/rooms/{room}/remotes` | admin | `{"name": "TV phòng khách", "kind": "tv"}`; kinds `tv fan speaker light box projector other` |
+| PATCH / DELETE | `/remotes/{id}` | admin | Rename / change kind; delete with all buttons |
+| POST | `/remotes/{id}/buttons/learn` | admin | `{"name": "Nguồn", "seconds": 15}`: waits until the node hears a remote (5–30 s). `201` with the button; `504 LEARN_TIMEOUT`, `422 AC_SIGNAL` (AC remote: use the room instead), `422 SIGNAL_TOO_LONG` |
+| PATCH / DELETE | `/buttons/{id}` | admin | Rename; delete |
+| POST | `/buttons/{id}/press` | member, admin | Node replays the code. `{"sent": true}` means the IR frame was sent, not that the device reacted. `429 TOO_FAST` within 0.3 s in the same room |
+
+A button returns `{"id", "name", "kind": "proto" | "raw", "detail": "NEC 32 bit", "last_sent_ts"}`; the code itself stays on the Pi.
+
 ## Network mode (v0.9.0)
 
 ```bash

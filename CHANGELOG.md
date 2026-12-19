@@ -4,6 +4,34 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versio
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-19
+### Added
+- Learn an AC state by state from its original remote, for ACs that match no library protocol such as Casper (ADR 0013). App: Nhận diện điều hòa → "Không giao thức nào khớp?". Commands still go through the Safety Layer; the gateway replays the learned frame. Unlearned states are refused with `NOT_LEARNED`. API `GET/DELETE /rooms/{room}/ac-codes`, `POST /rooms/{room}/ac-codes/learn`, `PUT /rooms/{room}/ac-codes/mode`.
+- Copy an AC configuration (IR protocol and learned code table) from another room with the same AC model: Nhận diện điều hòa → "Sao chép cấu hình từ Phòng N". API `POST /rooms/{room}/ir/copy-from/{src}` (admin).
+- Pressing an AC remote while learning a button for another device no longer changes the AC state, and remote events with temperatures outside 16–30 °C are ignored (a Casper remote decoded as ELECTRA_AC at 37 °C blocked every command).
+- Add a Room Node without configuring the Pi (ADR 0012). New nodes share one `config.h` (`ROOM_ID ""`, shared pairing account `pair`), ask to pair on `pair/<id>/hello`, and an admin taps "Thêm" in the app. The gateway picks the room (`roomNN`, or the same room for a node paired before), creates its MQTT account through a narrow sudoers rule, restarts Mosquitto and sends the account to the node, which stores it in NVS. Hold BOOT 5 s to unpair. API `GET /nodes/pending`, `POST /nodes/pending/{node}/approve` (admin). Nodes with `ROOM_ID` in `config.h` work as before.
+- App: room picker on the Home tab when there are several rooms.
+- Schedules (ADR 0011): turn the AC on or off, change mode or fan, set a temperature or raise / lower it by 1–5 °C, once at a time, after a countdown, or repeating at HH:MM on chosen weekdays (Pi local time, `TIMEZONE` in `.env`, default `Asia/Ho_Chi_Minh`). A schedule acts for the person who set it: new command source `schedule` in the manual group of the Safety Layer (16–30 °C, works with nobody in the room, compressor protection still applies). Blocked by compressor rest, rate limit or an offline node, it retries for up to 10 minutes, then reports failure; missed by more than 10 minutes because the Pi was off, it is skipped, not run late. A change without power while the AC is off is skipped. API `GET/POST /rooms/{room}/schedules`, `PATCH/DELETE /schedules/{id}` (creator or admin). App: "Hẹn giờ" on the room screen; notification when a schedule fails.
+- Control other IR devices in the room (TV, fan, speaker, light, set-top box…) by learning their remote (ADR 0010). An admin adds a device and learns buttons one at a time: the node listens up to 15 s and returns the first frame it hears, decoded (NEC, SONY, RC5… as protocol, value and bits) or as raw timings (up to 600 entries). Codes are stored on the Pi; members press buttons in the app and the node replays them. The app says "command sent": nothing confirms that the device reacted. AC remote frames are refused so the AC always goes through the Safety Layer.
+- API: `GET/POST /rooms/{room}/remotes`, `PATCH/DELETE /remotes/{id}`, `POST /remotes/{id}/buttons/learn`, `PATCH/DELETE /buttons/{id}`, `POST /buttons/{id}/press`.
+- Firmware 0.11.0: `{"cfg_id", "remote": {"op": "capture" | "send"}}` on `home/<room>/config`, answered on `config_result`; MQTT buffer 6144 bytes.
+- AC protocol KELON168 (Hisense/Kelon remotes `RCH-R…`, used by some Sumikura units, e.g. remote `RCH-RUY-0`). IRremoteESP8266 2.9.0 decodes it and has a state class, but `IRac` does not support it, so the node encodes it itself: full state each time, the "power button" toggle bit only when power really changes, and the real on/off bit (byte 18 bit 4) when decoding the original remote. Brand hint "Sumikura (remote RCH-…)".
+- App: "Thiết bị khác" on the Home tab, a screen per device with its learned buttons; admins add, rename and delete devices and buttons.
+- IR protocol detection and switching without reflashing (ADR 0009). Firmware 0.11.0 keeps the protocol and model in NVS (first boot: `IR_PROTOCOL` / `IR_MODEL` from `config.h`), reports them in telemetry, and accepts `{"ir": {"protocol", "model"}}` on `home/<room>/config` (answered on `config_result`, refused with `protocol_not_supported` if IRremoteESP8266 cannot send it).
+- Learn mode: `{"ir_learn": 60}` makes the node report every IR frame it hears for 60 s, including frames it cannot decode as an AC (`"ac": false`), so the user knows the remote was heard but not recognised.
+- API: `GET /rooms/{room}/ir` (protocol, confirmation, learn results grouped by protocol, brand hints), `POST/DELETE /rooms/{room}/ir/learn`, `PUT /rooms/{room}/ir`, `POST /rooms/{room}/ir/confirm` (admin).
+- Dashboard and app: "Điều hòa trong phòng" for admins: detect the remote, use a detected protocol, test with "Bật thử / Tắt thử", confirm it works; or pick by brand.
+- App: change password, notifications on/off, activity list (AC commands and remote presses) on the History tab, app icon.
+
+### Changed
+- The remote's protocol that may update the expected AC state is now per room (reported by the node) instead of `IR_PROTOCOL` in `.env`, which is only a fallback for older firmware.
+- After a protocol switch the AC state is marked uncertain.
+- App redesigned as a consumer IoT app instead of a dashboard: light and dark themes following the phone, Be Vietnam Pro font (SIL OFL, `android/FONT-LICENSE-OFL.txt`), short Welcome screen, bottom tabs Nhà / Lịch sử / Cài đặt. Home shows the room card (temperature against the user's comfort band, AC switch) and the suggestion; tapping the room opens the control screen with a temperature dial (comfort band, set point, room temperature), mode, fan and comfort votes. Members, IR detection and Pi network moved to Cài đặt.
+
+### Known limitations
+- The web dashboard does not show learned devices or schedules yet; the app does.
+- Raw codes are replayed at 38 kHz.
+
 ## [0.10.0] - 2026-11-23
 ### Added
 - Native Android app (`android/`, Kotlin + Jetpack Compose): finds the Pi without typing an address (last address, backup network `10.42.0.1`, mDNS `_pbl5._tcp`, then the Internet address), first setup / sign-in / sign-up, room readings, power and temperature, early-restart confirmation, comfort votes; session kept in `EncryptedSharedPreferences`. CI builds the APK (artifact `pbl5-app`).

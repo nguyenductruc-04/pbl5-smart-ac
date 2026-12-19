@@ -20,6 +20,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
+import accodes
 import safety
 import settings
 import store
@@ -36,6 +37,7 @@ NODE_ERROR = "node_error"        # node tra loi nhung khong thuc hien duoc
 
 # Ma ghi nhat ky rieng cua dich vu dieu khien (ngoai cac ma cua Safety Layer)
 RESEND = "RESEND"                # gui lai trang thai du kien
+NOT_LEARNED = "NOT_LEARNED"      # dung bang ma da hoc ma trang thai nay chua hoc (ADR 0013)
 NO_STATE = "NO_STATE"            # chua biet trang thai nen khong co gi de gui lai
 SYNC = "sync"                    # ket luan trong nhat ky: dong bo, khong phat IR
 STATE_SYNC = "STATE_SYNC"
@@ -135,6 +137,13 @@ class CommandService:
         decision = safety.evaluate(source, target, view, now, self.policy, confirmed=confirmed)
         if resend and decision.allowed:
             decision = replace(decision, code=RESEND, message="Gui lai trang thai du kien")
+        # Dieu hoa dung bang ma da hoc (ADR 0013): phat lai khung tho thay vi de node tu ma hoa
+        learned = decision.allowed and accodes.enabled(conn, room)
+        code = accodes.lookup(conn, room, target) if learned else None
+        if learned and code is None:
+            decision = safety.Decision(safety.REJECT, NOT_LEARNED,
+                                       f"Chua hoc trang thai '{accodes.describe(target)}' tu remote goc")
+            learned = False
 
         cmd_id = "c-" + uuid.uuid4().hex[:8] if decision.allowed else None
         store.log_decision(conn, now, room, source, cmd_id, decision.verdict, decision.code,
@@ -152,7 +161,11 @@ class CommandService:
 
         waiter = self.gateway.expect_result(cmd_id)
         t0 = time.perf_counter()
-        if not self.gateway.publish_command(room, payload):
+        if learned:
+            published = self.gateway.publish_config(room, {"cfg_id": cmd_id, "remote": {"op": "send", "code": code}})
+        else:
+            published = self.gateway.publish_command(room, payload)
+        if not published:
             self.gateway.take_result(cmd_id)
             conn.execute("UPDATE commands SET ok=0, result=? WHERE cmd_id=?",
                          (json.dumps({"error": "broker_unavailable"}), cmd_id))
@@ -171,4 +184,11 @@ class CommandService:
         if not result.get("ok"):
             return Outcome(NODE_ERROR, decision, target, cmd_id, latency_ms,
                            str(result.get("error") or "unknown"))
+        if learned:
+            # Ket qua den qua config_result nen gateway khong tu cap nhat: ghi ket qua va trang thai o day
+            done = self.clock()
+            conn.execute("UPDATE commands SET ts_result=?, ok=1, result=? WHERE cmd_id=?",
+                         (done, json.dumps(result), cmd_id))
+            conn.commit()
+            store.apply_state_change(conn, room, done, source, target, self.policy)
         return Outcome(EXECUTED, decision, target, cmd_id, latency_ms)

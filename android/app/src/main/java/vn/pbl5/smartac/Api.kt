@@ -21,7 +21,8 @@ class ApiException(
 /** Goi REST API cua gateway (docs/API.md). Token phien dang nhap lay moi lan goi. */
 class Api(val baseUrl: String, private val quick: Boolean = false, private val token: () -> String?) {
 
-    suspend fun call(method: String, path: String, body: JSONObject? = null): JSONObject =
+    /** `slow` = yeu cau cho nguoi dung thao tac (hoc nut remote toi 30 s). */
+    suspend fun call(method: String, path: String, body: JSONObject? = null, slow: Boolean = false): JSONObject =
         withContext(Dispatchers.IO) {
             val requestBody = when {
                 body != null -> body.toString().toRequestBody(JSON)
@@ -33,7 +34,7 @@ class Api(val baseUrl: String, private val quick: Boolean = false, private val t
                 .method(method, requestBody)
             token()?.let { builder.header("Authorization", "Bearer $it") }
             try {
-                (if (quick) quickHttp else http).newCall(builder.build()).execute().use { resp ->
+                (if (quick) quickHttp else if (slow) slowHttp else http).newCall(builder.build()).execute().use { resp ->
                     val text = resp.body?.string().orEmpty()
                     val json = if (text.isBlank()) JSONObject()
                     else runCatching { JSONObject(text) }.getOrElse { JSONObject() }
@@ -59,6 +60,7 @@ class Api(val baseUrl: String, private val quick: Boolean = false, private val t
             .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)   // lenh cho node tra loi toi 5 s
             .build()
+        private val slowHttp: OkHttpClient = http.newBuilder().readTimeout(40, TimeUnit.SECONDS).build()
         /** Do xem Pi co o dia chi nay khong: bo cuoc nhanh khi dien thoai dang o mang khac. */
         private val quickHttp: OkHttpClient = http.newBuilder()
             .connectTimeout(2, TimeUnit.SECONDS)
@@ -90,5 +92,17 @@ fun explain(e: ApiException): String = when (e.code) {
     "MANUAL_HOLD" -> "Đang tạm dừng chế độ tự động."
     "TELEMETRY_STALE" -> "Chưa có số đo mới từ phòng."
     "VOTE_TOO_FAST" -> "Bạn vừa gửi phiếu rồi."
+    "LEARN_TIMEOUT" -> "Không nghe thấy remote. Chĩa remote vào node, đứng gần hơn rồi thử lại."
+    "AC_SIGNAL" -> "Đây là lệnh của điều hòa. Điều hòa được điều khiển ở màn hình phòng."
+    "SIGNAL_TOO_LONG" -> "Tín hiệu remote quá dài, node không lưu được."
+    "TOO_FAST" -> "Bấm chậm lại một chút."
+    "TOO_MANY" -> "Đã đạt số lượng tối đa."
+    "REMOTE_NOT_FOUND", "BUTTON_NOT_FOUND" -> "Thiết bị hoặc nút này không còn nữa."
+    "BAD_NAME" -> "Tên cần 1–40 ký tự."
+    "BAD_TIME" -> "Thời điểm không hợp lệ hoặc đã qua."
+    "BAD_DAYS" -> "Chọn ít nhất một ngày trong tuần."
+    "BAD_ACTION" -> "Chọn ít nhất một thay đổi cho điều hòa."
+    "SCHEDULE_NOT_FOUND" -> "Hẹn giờ này không còn nữa."
+    "NOT_LEARNED" -> "Chưa học trạng thái này từ remote. Vào Nhận diện điều hòa → Học từ remote."
     else -> e.message
 }

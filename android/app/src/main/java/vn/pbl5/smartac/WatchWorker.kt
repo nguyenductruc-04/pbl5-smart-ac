@@ -25,6 +25,7 @@ import java.util.concurrent.TimeUnit
  * - node trong phong mat ket noi (mot lan cho moi lan mat);
  * - co tai khoan moi cho duyet (chi quan tri vien);
  * - phong nong va mo hinh tien nghi goi y bat dieu hoa (toi da 2 gio mot lan).
+ * - mot hen gio khong chay duoc hoac bi bo qua (v0.11.0).
  *
  * Khong dung Firebase: app tu hoi Pi, nen chay ca khi Pi chi co trong mang nha,
  * nhung tre toi 15 phut va chi khi dien thoai toi duoc Pi (mang nha hoac qua Cloudflare Tunnel).
@@ -35,6 +36,7 @@ class WatchWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         val ctx = applicationContext
         val prefs = Prefs(ctx)
         val token = prefs.token ?: return Result.success()
+        if (!prefs.notify) return Result.success()
         var api: Api? = null
         for (url in listOfNotNull(prefs.baseUrl, prefs.publicUrl).distinct()) {
             if (runCatching { Api(url, quick = true) { null }.call("GET", "/setup/status") }.isSuccess) {
@@ -78,6 +80,25 @@ class WatchWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                         "Gợi ý bật điều hòa ở $target °C. Mở app để áp dụng.")
                     state.edit().putLong("warm_ts", now).apply()
                 }
+                // hen gio loi: bao mot lan cho moi lan chay (last_run_ts moi hon lan da bao)
+                val items = a.call("GET", "/rooms/$id/schedules").getJSONArray("items")
+                val seen = state.getLong("sched_seen", 0L)
+                var newest = seen
+                for (k in 0 until items.length()) {
+                    val sc = items.getJSONObject(k)
+                    val ts = sc.optDouble("last_run_ts", 0.0).let { if (it.isNaN()) 0L else it.toLong() }
+                    if (ts <= seen) continue
+                    newest = maxOf(newest, ts)
+                    val status = sc.optString("last_status")
+                    if (seen > 0L && (status == "failed" || status == "missed")) {
+                        notify(ctx, 400 + sc.optInt("id") % 100,
+                            if (status == "missed") "Hẹn giờ bị bỏ qua" else "Hẹn giờ không chạy được",
+                            "${sc.optString("summary")} (${sc.optString("when")}). " +
+                                (if (status == "missed") "Pi không chạy lúc đến giờ." else sc.optString("last_detail")))
+                    }
+                }
+                // lan dau chi ghi moc, khong bao lai chuyen cu
+                if (newest > seen || seen == 0L) state.edit().putLong("sched_seen", maxOf(newest, now / 1000)).apply()
             }
         } catch (e: ApiException) {
             // het phien, mat mang...: thu lai o lan sau

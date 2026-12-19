@@ -34,3 +34,10 @@ Thumbs.db
 
 # Du lieu ASHRAE tai ve de hoc mo hinh chung (khong phan phoi lai trong repo)
 ml/data/
+
+*-backups/
+*.kicad_prl
+fp-info-cache
+*.lck
+_autosave-*
+hardware/room-node/plot/

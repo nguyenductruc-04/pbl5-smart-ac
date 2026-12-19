@@ -1,0 +1,5 @@
+# PBL5 - ghep node (v0.11.0, ADR 0012)
+# Cho user chay gateway them tai khoan MQTT cho phong moi va khoi dong lai Mosquitto, khong can mat khau.
+# Cai: sudo install -m 0440 gateway/mosquitto/pbl5-pair.sudoers /etc/sudoers.d/pbl5-pair && sudo visudo -c
+# Doi "truc0404" neu gateway chay bang user khac (xem User= trong pbl5-gateway.service).
+truc0404 ALL=(root) NOPASSWD: /usr/bin/mosquitto_passwd -b /etc/mosquitto/passwd room* *, /usr/bin/systemctl restart mosquitto
