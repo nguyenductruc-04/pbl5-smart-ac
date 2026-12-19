@@ -167,6 +167,8 @@ MQTT (`home/<room>/config`, not retained): `{"ir_learn": 60}`, `{"ir_learn": 0}`
 
 With the mode on, a command for a state that was not learned returns 409 `NOT_LEARNED`.
 
+`POST /api/v1/rooms/{room}/ir/copy-from/{src}` (admin) copies the IR protocol (sent to the node) and the learned code table from room `src`. The response is `{"protocol": "KELON168", "protocol_error": null, "codes": 16, "codes_enabled": true}`; `protocol_error` is set when the node is offline or refuses the protocol.
+
 ## Node pairing (v0.11.0, [ADR 0012](adr/0012-node-pairing.md))
 
 Admin only.

@@ -789,6 +789,30 @@ def create_app(gateway: Gateway | None = None, service: control.CommandService |
         log.warning("'%s' doi giao thuc IR phong %s -> %s (model %d)", who.username, room, name, body.model)
         return ir_info(db, room)
 
+    @app.post("/api/v1/rooms/{room}/ir/copy-from/{src}", tags=["giao thuc IR"])
+    def copy_ir(room: KnownRoom, src: str, who: WhoDep, db: Db):
+        """Sao chep cau hinh dieu hoa tu phong `src`: giao thuc IR (gui xuong node) va bang ma da hoc.
+
+        Dung khi hai phong co dieu hoa cung dong may. Bang ma cua phong dich bi ghi de.
+        """
+        require_admin(who)
+        if src == room or src not in {r["room"] for r in store.list_rooms(db)}:
+            raise ApiError(404, "ROOM_NOT_FOUND", "Khong co phong nguon nay")
+        n = accodes.copy(db, src, room)
+        store.mark_uncertain(db, room)
+        protocol, note = None, None
+        row = db.execute("SELECT protocol, model FROM room_ir WHERE room=?", (src,)).fetchone()
+        if row and row[0]:
+            try:
+                set_ir(room, IrSetIn(protocol=row[0], model=row[1]), who, db)
+                protocol = row[0]
+            except ApiError as e:
+                note = e.message
+        log.warning("'%s' sao chep cau hinh dieu hoa %s -> %s (giao thuc %s, %d ma)", who.username, src, room,
+                    protocol, n)
+        return {"room": room, "from": src, "protocol": protocol, "protocol_error": note, "codes": n,
+                "codes_enabled": accodes.enabled(db, room)}
+
     @app.post("/api/v1/rooms/{room}/ir/confirm", tags=["giao thuc IR"])
     def confirm_ir(room: KnownRoom, body: IrConfirmIn, who: WhoDep, db: Db):
         """Nguoi dung bao dieu hoa co phan ung voi lenh thu hay khong."""

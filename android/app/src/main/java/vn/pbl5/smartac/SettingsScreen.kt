@@ -338,6 +338,14 @@ fun IrScreen(vm: AppViewModel, onBack: () -> Unit, openLearn: () -> Unit) {
                     Icon(Icons.Chevron, contentDescription = null, tint = p.muted, modifier = Modifier.size(16.dp))
                 }
             }
+            val others = vm.roomIds.filter { it != vm.room?.id }
+            if (vm.me?.role == "admin" && others.isNotEmpty()) {
+                SectionTitle("Sao chép từ phòng khác (cùng dòng điều hòa)")
+                others.forEach { src ->
+                    SecondaryButton("Sao chép cấu hình từ ${roomName(src)}", { vm.copyIrFrom(src) },
+                        Modifier.fillMaxWidth(), enabled = !vm.busy)
+                }
+            }
             SectionTitle("Chọn theo hãng điều hòa")
             val b = brand
             if (b == null) {

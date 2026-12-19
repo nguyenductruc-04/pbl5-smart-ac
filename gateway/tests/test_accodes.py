@@ -108,3 +108,19 @@ def test_absurd_remote_temperature_is_not_trusted(client, clock):
         {"ac": True, "protocol": "DAIKIN", "power": "on", "mode": "auto", "temp": 37, "fan": "auto"}))
     room = client.get("/api/v1/rooms/room01", headers=H).json()
     assert room["ac"] is None or room["ac"].get("temp") != 37
+
+
+def test_copy_config_from_another_room(client, clock):
+    teach_basic(client)
+    client.put(f"{BASE}/mode", json={"enabled": True}, headers=H)
+    client.gateway.handle_status("room02", clock(), "online")
+    r = client.post("/api/v1/rooms/room02/ir/copy-from/room01", headers=H)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["codes"] == 3 and body["codes_enabled"] is True
+    keys = client.get("/api/v1/rooms/room02/ac-codes", headers=H).json()["keys"]
+    assert keys == ["cool-26-auto", "cool-27-auto", "off"]
+    r = client.post("/api/v1/rooms/room02/commands", json={"power": "on", "mode": "cool", "temp": 27}, headers=H)
+    assert r.json()["status"] == "executed"
+    assert client.post("/api/v1/rooms/room02/ir/copy-from/room02", headers=H).status_code == 404
+    assert client.post("/api/v1/rooms/room02/ir/copy-from/room77", headers=H).status_code == 404

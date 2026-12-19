@@ -107,6 +107,17 @@ def lookup(conn: sqlite3.Connection, room: str, state) -> dict | None:
     return None
 
 
+def copy(conn: sqlite3.Connection, src: str, dst: str) -> int:
+    """Chep bang ma va che do dung bang ma tu phong `src` sang `dst` (ghi de bang ma cua `dst`)."""
+    conn.execute("DELETE FROM ac_codes WHERE room=?", (dst,))
+    conn.execute("INSERT INTO ac_codes(room, key, code, ts, by_user) SELECT ?, key, code, ts, by_user"
+                 " FROM ac_codes WHERE room=?", (dst, src))
+    conn.execute("INSERT INTO ac_codes_mode(room, enabled) VALUES (?, ?)"
+                 " ON CONFLICT(room) DO UPDATE SET enabled=excluded.enabled", (dst, int(enabled(conn, src))))
+    conn.commit()
+    return len(learned_keys(conn, dst))
+
+
 def describe(state) -> str:
     if state.power == "off":
         return "Tat"

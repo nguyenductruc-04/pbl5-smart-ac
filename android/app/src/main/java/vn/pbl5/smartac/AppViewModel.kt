@@ -575,6 +575,33 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Sao chep giao thuc IR va bang ma da hoc tu phong `src` sang phong dang xem. */
+    fun copyIrFrom(src: String) {
+        val a = api ?: return
+        val id = room?.id ?: return
+        viewModelScope.launch {
+            busy = true
+            notice = try {
+                val r = a.call("POST", "/rooms/$id/ir/copy-from/$src", slow = true)
+                acCodes = toAcCodes(a.call("GET", "/rooms/$id/ac-codes"))
+                loadIr()
+                val proto = if (r.isNull("protocol")) null else r.optString("protocol")
+                val err = if (r.isNull("protocol_error")) null else r.optString("protocol_error")
+                buildString {
+                    append("Đã sao chép từ ${roomName(src)}: ")
+                    append(proto?.let { "giao thức $it" } ?: "không có giao thức")
+                    append(", ${r.optInt("codes")} trạng thái đã học.")
+                    err?.let { append(" Giao thức chưa gửi được xuống node: $it") }
+                    append(" Bấm Bật thử để kiểm tra.")
+                }
+            } catch (e: ApiException) {
+                explain(e)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
     fun clearAcCodes() {
         val a = api ?: return
         val id = room?.id ?: return
